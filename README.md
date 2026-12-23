@@ -89,11 +89,3 @@ mise exec -- pass insert work/clickhouse/analytics
 ```
 
 `.dev/` is listed in `.gitignore`.
-
-### 6. Build
-
-```sh
-mise run build
-```
-
-This builds the `./cmd/cli` package into `./dbx`. There's no Go code yet, so the build fails until `cmd/cli` exists.
