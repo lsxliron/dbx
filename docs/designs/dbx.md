@@ -2,6 +2,7 @@
 
 * **Author:** lsxliron
 * **Date:** 2026-12-23 (first draft 2026-12-22; revised after the second review)
+* **Status:** Approved by the team, with one amendment made after approval (see [Amendment 1](#amendment-1-2026-12-23-dbx-opens-rex-blocks-itself)).
 
 ## Overview
 
@@ -458,3 +459,46 @@ These are design details for `/egm-draft` to settle. None of them changes the di
   Readiness and design want the full signatures (P10). A middle ground: keep the batched store interface and simplify the backend side.
 * **Exit codes.** The sysexits range 64–78 (readiness, design), or only 0, 1, and 130 (zoom-out).
 * **ClickHouse with several hosts.** Use the first host and warn (readiness, codebase), or reject it as a config error (zoom-out).
+
+## Amendment 1 (2026-12-23): dbx opens Rex blocks itself
+
+Added after the team approved this RFC, before the design document. This section overrides earlier text where they differ.
+
+### What changed
+
+The approved text has Rex call dbx: a future Rex front end runs `dbx connect <alias>` in a new block and builds its picker from `dbx list --json`. That still holds.
+
+The amendment adds the reverse direction, available in the first version. When dbx runs inside Rex and the config allows it, `dbx connect <alias>` (and choosing an entry in the picker) opens the database client in a new Rex block instead of in the current terminal. To do that, dbx asks Rex to run `dbx connect <alias>` in the new block, through `rex run` or the equivalent API call (`session.new_split` or `session.new_window` with the shell block type).
+
+### Rules
+
+* **Detecting Rex:**
+  * If `REX_SERVER` isn't set, dbx isn't running in Rex. It connects in the current terminal, with no warning and no error. This covers Ghostty, iTerm, and other terminals.
+  * If `REX_SERVER` is set and Rex integration is turned on, dbx tries to open a new block. `REX_BLOCK` names the block to split next to.
+* **Fallback:** if talking to Rex fails, dbx prints one warning to stderr saying why and connects in the current terminal. Failures include a missing `rex` CLI, an unreachable server, an error reply, or a timeout.
+* **Short timeout:** the Rex call has its own short time limit, so an unresponsive Rex server delays the connect by a moment, not by the `rex` CLI's default 10 seconds.
+* **No loop:** the `dbx connect <alias>` that runs inside the new block is told to connect in place, through a flag or an environment variable that dbx sets. Without that, it would see `REX_SERVER` and open another block.
+* **No secrets cross into Rex:** dbx reads no secret before it hands off. The command sent to Rex is only `dbx connect <alias>` plus the in-place marker. The secret is read inside the new block by the dbx process that becomes the client. This keeps the threat model and the Rex-boundary decision intact: Rex never receives a password in a command, an environment variable, or an API call.
+
+### Configuration
+
+A new `[rex]` table in `config.toml`. The settings come from the author. The exact key names will be fixed in the design document:
+
+```toml
+[rex]
+openInNewBlock = true        # off by default; ignored when REX_SERVER isn't set
+placement = "right"          # "right", "below", or "window"
+ratio = 0.5                  # share of the split given to the new block
+focus = true                 # move focus to the new block
+labelWithAlias = true        # label the block with the connection alias
+```
+
+Still open, for the design document: whether dbx reports `dbx connect <alias>` as the new block's restart command (OSC 7577), and whether a restart asks before reconnecting.
+
+### Effect on the rest of this RFC
+
+* **Rex boundary (Key Decision 10):** extended. Rex still never receives a password. dbx now also calls Rex, sending only the command.
+* **Dependencies:** dbx may run the `rex` CLI or call its API. Only when `REX_SERVER` is set and `openInNewBlock` is on.
+* **Goals:** add "open the client in a new Rex block when configured, with a warning and in-place fallback if Rex can't be reached."
+* **Testing:** cover three cases: `REX_SERVER` unset (no Rex call, no warning), Rex reachable (one block opened, the inner call connects in place), and Rex unreachable (one warning, then in-place connect).
+
