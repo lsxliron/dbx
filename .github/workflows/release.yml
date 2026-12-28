@@ -1,0 +1,162 @@
+# Build and publish a release. Only maintainers (the repository's admin or
+# maintain role) can run it: GitHub lets anyone with write access start a
+# manual workflow, so the first job checks the role of whoever started (or
+# re-ran) it.
+#
+# Run it from Actions > Release > Run workflow: pick the branch or tag to
+# release and enter the version, such as v0.1.0. If the tag doesn't exist,
+# the release creates it at that commit; if it does, it must point at that
+# commit. The binaries get the version from the tag, as `dbx` shows it.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag, such as v0.1.0"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    name: Check the caller and the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Only maintainers can release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.triggering_actor }}
+        run: |
+          role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .role_name)
+          case "$role" in
+            admin | maintain) echo "$ACTOR has the $role role." ;;
+            *)
+              echo "::error::Only maintainers can release; $ACTOR has the '$role' role."
+              exit 1
+              ;;
+          esac
+
+      - name: Check the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$VERSION' isn't a version tag such as v0.1.0 or v0.1.0-rc.1."
+            exit 1
+          fi
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $VERSION already exists."
+            exit 1
+          fi
+
+  test:
+    name: Test
+    needs: authorize
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+
+  build:
+    name: Build
+    needs: authorize
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # all tags, to check the version's
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Tag the commit
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
+            tagged=$(git rev-parse "$VERSION^{commit}")
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "::error::$VERSION already tags $tagged, not $GITHUB_SHA ($GITHUB_REF_NAME). Run the workflow from the tag, or pick a new version."
+              exit 1
+            fi
+          else
+            # Local only, so go build stamps the version; the release job
+            # creates the tag on GitHub.
+            git tag "$VERSION"
+          fi
+
+      - name: Build
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          # Everything is written outside the checkout: an untracked file
+          # in it would mark the build "+dirty".
+          dist="$RUNNER_TEMP/dist"
+          mkdir -p "$dist"
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os=${target%/*}
+            arch=${target#*/}
+            name="dbx_${VERSION#v}_${os}_${arch}"
+            mkdir -p "$RUNNER_TEMP/$name"
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch \
+              go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/$name/dbx" ./cmd/dbx
+            got=$(go version -m "$RUNNER_TEMP/$name/dbx" | awk '$1 == "mod" { print $3 }')
+            if [ "$got" != "$VERSION" ]; then
+              echo "::error::$name reports version '$got', not $VERSION."
+              exit 1
+            fi
+            cp README.md "$RUNNER_TEMP/$name/"
+            tar -C "$RUNNER_TEMP" -czf "$dist/$name.tar.gz" "$name"
+          done
+          cd "$dist"
+          sha256sum -- *.tar.gz > checksums.txt
+          cat checksums.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+
+  release:
+    name: Publish
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # create the tag and the release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$VERSION" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "dbx $VERSION" \
+            --generate-notes \
+            "${flags[@]}"
