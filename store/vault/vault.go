@@ -144,6 +144,8 @@ func (in *Instance) client(token string) (*api.Client, error) {
 	}
 	cfg.Timeout = Timeout
 	cfg.MaxRetries = 0
+	cfg.Address = in.addr
+	cfg.AgentAddress = ""
 	c, err := api.NewClient(cfg)
 	if err != nil {
 		return nil, store.Errorf(store.ErrUnavailable, "%s: Vault client: %v", in.name, err)
