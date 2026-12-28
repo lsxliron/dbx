@@ -104,6 +104,9 @@ func (a *app) runConfigCheck(*cobra.Command, []string) error {
 	}
 	out := a.log.Stdout()
 	cfg, err := config.Load(path, backend.DecodeContext{Env: a.d.Env, Home: a.d.Home})
+	if err == nil {
+		a.log.Configure(cfg.Log.Level, cfg.Log.File, a.verbose)
+	}
 	var probs *config.ProblemsError
 	switch {
 	case errors.As(err, &probs):
