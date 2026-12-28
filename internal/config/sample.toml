@@ -1,0 +1,94 @@
+# dbx config, from `dbx config generate`.
+#
+# Save it as ~/.config/dbx/config.toml (or $DBX_CONFIG_HOME/config.toml),
+# edit it, then run `dbx config check`.
+#
+# Lines like "# key = value" are optional settings, shown with an example
+# value: remove the "# " to use one. Left out, a setting takes its default.
+#
+# The file holds no secrets: a password is a reference to a secret store,
+# never the password itself, so the file is safe to commit or share.
+
+
+# ---- Databases ------------------------------------------------------------
+# One [db.<alias>] table per database. Connect with `dbx connect <alias>`,
+# or run `dbx` to pick one.
+
+[db.local]
+# The database family: "postgres" or "clickhouse".
+family = "postgres"
+# The server, as "host", "host:port", "[ipv6]" or "[ipv6]:port". List more
+# than one and PostgreSQL tries them in order. Without a port: 5432.
+hosts = ["localhost:5432"]
+# The database to open. Left out: the client's default (your username).
+database = "postgres"
+# The login name: plain text, or a reference such as "myVault://db/local#username".
+username = "postgres"
+# The password: a reference to a secret store (see below), never the
+# password itself. Left out: no password, as with "trust" auth.
+# password = "myVault://db/local#password"
+# Free-form labels for your own use: the picker shows and searches them,
+# and `dbx list --tag` filters on them. They never affect the connection.
+# tags = ["dev", "local"]
+# Extra connection settings, by the client's own names (for psql, libpq's:
+# sslmode, connect_timeout, application_name, ...). Strings or integers.
+# params = { sslmode = "disable", connect_timeout = 5 }
+
+
+# ---- Secret stores --------------------------------------------------------
+# Where passwords (and usernames, if you like) come from. A reference names
+# a store: "<store>://<path>#<field>" for Vault, "<store>://<path>" for pass.
+
+# [secretStore.myVault]
+# The store type: "vault" or "pass".
+# kind = "vault"
+# Vault's address. Left out: $VAULT_ADDR. All Vault stores share one address.
+# url = "http://localhost:8200"
+# The path the KV secrets engine is mounted at.
+# mountPath = "secret"
+# The KV engine's version, 1 or 2. Left out: dbx asks Vault.
+# kvVersion = 2
+
+# [secretStore.myPass]
+# The store type: "vault" or "pass".
+# kind = "pass"
+# The password store's folder. Left out: $PASSWORD_STORE_DIR, else ~/.password-store.
+# storeDir = "~/.password-store"
+
+
+# ---- Imports --------------------------------------------------------------
+# More config files to read, so databases can be split across files, for
+# example one per environment. Imported files hold [db.*], [secretStore.*]
+# and [imports] tables; each alias and store name is defined only once.
+
+# [imports]
+# The files to read. Relative paths start from this file's folder; ~/ and
+# globs work.
+# paths = ["dev.toml", "conf.d/*.toml"]
+
+
+# ---- Logging --------------------------------------------------------------
+# dbx's own messages, which also go to a log file. Main config file only.
+
+# [log]
+# How much dbx prints: "debug", "info", "warn" or "error". Default: "info".
+# level = "info"
+# The log file: an absolute path, or one starting with ~/.
+# Left out: $XDG_STATE_HOME/dbx.log, else ~/.local/state/dbx.log.
+# file = "~/.local/state/dbx.log"
+
+
+# ---- Rex ------------------------------------------------------------------
+# Only used when dbx runs inside a Rex terminal. Main config file only.
+
+# [rex]
+# Open each connection in a new Rex block instead of the current one.
+# openInNewBlock = false
+# Where the new block goes: "right", "below" or "window".
+# placement = "right"
+# The new block's share of the space, between 0 and 1.
+# ratio = 0.5
+# Move the focus to the new block.
+# focus = true
+# Name the new block after the alias.
+# labelWithAlias = true

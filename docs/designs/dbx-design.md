@@ -224,7 +224,7 @@ cmd/dbx/main.go ──► internal/cli (cobra commands)
 What each package does:
 
 *   **`cmd/dbx`:** `main`. Imports `internal/cli`, `backend/all`, and `store/all`. Calls `cli.Execute(os.Args[1:])` and exits with the returned code.
-*   **`internal/cli`:** the cobra command tree: `dbx` (picker), `connect`, `list`, `info`, `config show`, `config check`. Global flags: `--config`, `--verbose`. Every command except `config show`, `help`, and `completion` loads the config through `internal/config` first. Alias completion offers nothing when the config is invalid.
+*   **`internal/cli`:** the cobra command tree: `dbx` (picker), `connect`, `list`, `info`, `config show`, `config check`, `config generate`. Global flags: `--config`, `--verbose`. Every command except `config show`, `config generate`, `help`, and `completion` loads the config through `internal/config` first. Alias completion offers nothing when the config is invalid.
 *   **`internal/config`:**
     *   finds the config file;
     *   reads the files it imports (`imports.go`), recursively, each once, rejecting cycles;
@@ -564,6 +564,7 @@ env:  <inherited, minus CLICKHOUSE_* and VAULT_*> + CLICKHOUSE_USER=readonly + C
     *   **Imports:** the main file first, then each imported file in the order read, each under a `# <path>` line and redacted the same way. An import that can't be followed is reported after the files, as `dbx: <path>: imports.paths: <problem>`; the files aren't otherwise validated.
     *   **File parses as TOML:** the path, then the contents. Every key named `password`, at any depth and in any form (dotted keys, quoted keys, inline tables, `params.password`), is shown as `[redacted]` unless its value has the shape of a reference, `<store>://...`. This check is only on shape; `config check` validates references fully. The contents are re-encoded from the parsed file, so comments and key order aren't kept.
     *   **File doesn't parse:** the path and the syntax error's line and column only, without the contents, because a file that doesn't parse can't be redacted reliably.
+*   **`config generate`:** prints a sample config to stdout and reads no config file. The sample, `internal/config/sample.toml`, is embedded in the binary (`config.Sample()`). Its only settings that are on are one PostgreSQL entry, `[db.local]` on `localhost:5432` with `database` and `username` set to `postgres`, so it loads as it is. Every other table and key is commented out (`# key = value`), with an example value and, on the line above, a comment saying what it does and its default. Tests check that it loads; that with every commented-out line turned on it still loads, so each option is spelled right and valid; that it shows every key dbx reads, including each store kind's and each family's own keys, so a new key can't be left out; and that every setting has a comment above it.
 *   **`config check`:** every error and warning across the main file and its imports, one per line, in the form `dbx: <path>: db.mydb1.password: <problem>`, where `<path>` is the file the problem is in.
     *   No errors: exit 0, with or without warnings.
     *   Any error: exit 78.
@@ -571,7 +572,7 @@ env:  <inherited, minus CLICKHOUSE_* and VAULT_*> + CLICKHOUSE_USER=readonly + C
 ### Logging
 
 *   **Library:** logrus, writing to stderr with the prefix `dbx:`, at the level from `[log] level`. `--verbose` sets `debug`.
-*   **Log file:** everything dbx itself prints is copied to the log file: the logrus lines on stderr, and command output on stdout (`list`, `info`, `--dry-run`, `config show`, `config check`). What isn't copied: the picker, which draws on `/dev/tty`, and the client's own output after exec, when dbx is no longer running.
+*   **Log file:** everything dbx itself prints is copied to the log file: the logrus lines on stderr, and command output on stdout (`list`, `info`, `--dry-run`, `config show`, `config check`, `config generate`). What isn't copied: the picker, which draws on `/dev/tty`, and the client's own output after exec, when dbx is no longer running.
     *   **Location:** `[log] file`, else `$XDG_STATE_HOME/dbx.log`, else `~/.local/state/dbx.log`. dbx creates a missing parent directory with mode 0700 and the file with mode 0600, and appends.
     *   **Line format:** `<RFC 3339 time> <stdout|stderr> <text>`, with ANSI styling removed.
     *   **Level:** the same as stderr, because the file holds what was printed. At `level = "warn"`, a successful connect prints nothing, so it leaves nothing in the file.

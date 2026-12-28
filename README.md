@@ -2,7 +2,7 @@
 
 dbx connects you to databases by alias. You list your databases in a config file that holds no passwords. `dbx connect <alias>` reads the credentials from a secret store (Vault or `pass`) and opens the database's own client (`psql` or `clickhouse-client`).
 
-Status: first implementation, for personal use. It follows the design in [docs/designs/dbx-design.md](docs/designs/dbx-design.md) (RFC: [docs/designs/dbx.md](docs/designs/dbx.md)). The ClickHouse backend's release checks (see [Security notes](#security-notes)) haven't been run against a real server yet.
+Running dbx without parameters launches an interactive TUI
 
 ## Install
 
@@ -14,10 +14,10 @@ dbx runs the clients you already have: `psql` for PostgreSQL, and `clickhouse-cl
 
 ## Quick start
 
-1. Copy [docs/config.example.toml](docs/config.example.toml) to `~/.config/dbx/config.toml` and edit it.
+1. Generate a sample config file `dbx config generate > ~/.config/dbx/config.toml` and edit it.
 2. Check it: `dbx config check`.
 3. Log in to Vault if you use it: `vault login` (or export `VAULT_TOKEN`).
-4. Connect: `dbx connect mydb1`, or run `dbx` to pick a connection.
+4. Connect: `dbx connect local`, or run `dbx` to pick a connection.
 
 ## Config file
 
@@ -73,44 +73,35 @@ hosts = ["orders.prod:5432"]
 password = "myVault://db/orders#password"   # a store from another file is fine
 ```
 
-* Paths are relative to the file that lists them; `~/` and globs work, for example `~/.config/dbx/conf.d/*.toml`. A glob's matches are read in name order, and it never matches the file it is written in. Imported files can import others; an import cycle is an error.
-* Imported files hold `[db.*]`, `[secretStore.*]` and `[imports]`; `[log]` and `[rex]` belong in the main file.
-* Each alias and store name may be defined once across all files. A duplicate, a missing file or an import cycle is an error, and the message names the file. A glob that matches nothing is only a warning.
-* `dbx info <alias>` shows which file an entry is in, and `dbx config show` prints every file.
+- Paths are relative to the file that lists them; `~/` and globs work, for example `~/.config/dbx/conf.d/*.toml`. A glob's matches are read in name order, and it never matches the file it is written in. Imported files can import others; an import cycle is an error.
+- Imported files hold `[db.*]`, `[secretStore.*]` and `[imports]`; `[log]` and `[rex]` belong in the main file.
+- Each alias and store name may be defined once across all files. A duplicate, a missing file or an import cycle is an error, and the message names the file. A glob that matches nothing is only a warning.
+- `dbx info <alias>` shows which file an entry is in, and `dbx config show` prints every file.
 
 ### References
 
 A `username` or `password` that contains `://` is a reference to a secret store:
 
-* **Vault:** `<store>://<path>#<field>`, for example `myVault://db/mydb1#password`. The field is required. dbx detects whether the mount is KV version 1 or 2, unless `kvVersion` is set.
-* **pass:** `<store>://<path>`, for example `myPass://work/clickhouse/analytics`. dbx uses the first line of the entry.
+- **Vault:** `<store>://<path>#<field>`, for example `myVault://db/mydb1#password`. The field is required. dbx detects whether the mount is KV version 1 or 2, unless `kvVersion` is set.
+- **pass:** `<store>://<path>`, for example `myPass://work/clickhouse/analytics`. dbx uses the first line of the entry.
 
 `<store>` is the name of a `[secretStore.<name>]` table. The path can't be empty, start or end with `/`, or contain empty, `.` or `..` segments or `#`. No whitespace is trimmed. A `password` must be a reference; a `username` can also be plain text.
 
 ## Commands
 
-* `dbx`: pick a connection interactively. The header shows dbx's version: the tag for a build of a tagged commit, such as `v0.1.0`, otherwise `dev` and the commit, such as `dev 942bcd2`. It fills the terminal, with each entry's name, family, database and tags in a bordered box that takes the full width and height, and the keyboard shortcuts on the bottom line. Keys: `j` down, `k` up, `/` search, `y` view config, Enter connect, Tab secret stores, `q` quit. Tab switches between the databases and a page listing the secret stores (name and kind), with the same filtering and `y` config view. `y` opens a read-only popup (half the screen wide, three quarters high) with the selected entry's `[db.<alias>]` table, with TOML syntax highlighting. Long lines wrap; `j`/`k`, PgUp/PgDn and `g`/`G` scroll it, and Esc, `q` or `y` close it. The table is re-encoded from the parsed file, so comments aren't shown. The search box filters live as you type, on name, family, database, tags, hosts and secret store name, ignoring case; every word must match. While typing, the arrow keys move, Ctrl-W deletes a word, Enter keeps the filter and returns to the list, and Esc clears the search. Esc in the list also clears an applied filter. It needs a terminal.
-* `dbx connect <alias> [--here] [--dry-run] [-- <client args>]`: connect. Arguments after `--` go to the client, for example `dbx connect mydb1 -- -c 'select 1'`. `--dry-run` shows the client, its arguments, and the variables dbx would set, with references in place of secrets; it reads no secret and runs nothing.
-* `dbx list [--tag <t>]... [--json]`: list the connections. `--tag` keeps entries with any of the given tags. **`--json` is unstable:** its shape (`schemaVersion` 0, `"unstable": true`) may change. It never includes usernames or references.
-* `dbx info <alias>`: show an entry, its references and their stores. It doesn't contact a store.
-* `dbx config show`: print the config path and contents, with every non-reference `password` value shown as `[redacted]`. The contents are re-encoded, so comments and key order aren't kept. A file that doesn't parse shows only the error's line and column.
-* `dbx config check`: validate the config and list every error and warning.
+- `dbx`: pick a connection interactively. The header shows dbx's version: the tag for a build of a tagged commit, such as `v0.1.0`, otherwise `dev` and the commit, such as `dev 942bcd2`. It fills the terminal, with each entry's name, family, database and tags in a bordered box that takes the full width and height, and the keyboard shortcuts on the bottom line. Keys: `j` down, `k` up, `/` search, `y` view config, Enter connect, Tab secret stores, `q` quit. Tab switches between the databases and a page listing the secret stores (name and kind), with the same filtering and `y` config view. `y` opens a read-only popup (half the screen wide, three quarters high) with the selected entry's `[db.<alias>]` table, with TOML syntax highlighting. Long lines wrap; `j`/`k`, PgUp/PgDn and `g`/`G` scroll it, and Esc, `q` or `y` close it. The table is re-encoded from the parsed file, so comments aren't shown. The search box filters live as you type, on name, family, database, tags, hosts and secret store name, ignoring case; every word must match. While typing, the arrow keys move, Ctrl-W deletes a word, Enter keeps the filter and returns to the list, and Esc clears the search. Esc in the list also clears an applied filter. It needs a terminal.
+- `dbx connect <alias> [--here] [--dry-run] [-- <client args>]`: connect. Arguments after `--` go to the client, for example `dbx connect mydb1 -- -c 'select 1'`. `--dry-run` shows the client, its arguments, and the variables dbx would set, with references in place of secrets; it reads no secret and runs nothing.
+- `dbx list [--tag <t>]... [--json]`: list the connections. `--tag` keeps entries with any of the given tags. **`--json` is unstable:** its shape (`schemaVersion` 0, `"unstable": true`) may change. It never includes usernames or references.
+- `dbx info <alias>`: show an entry, its references and their stores. It doesn't contact a store.
+- `dbx config show`: print the config path and contents, with every non-reference `password` value shown as `[redacted]`. The contents are re-encoded, so comments and key order aren't kept. A file that doesn't parse shows only the error's line and column.
+- `dbx config check`: validate the config and list every error and warning.
+- `dbx config generate`: print a sample config to stdout: one PostgreSQL database (`local`, on `localhost:5432`), and every other setting commented out with an example value and a comment saying what it does. It reads no config file. Start a config with `dbx config generate > ~/.config/dbx/config.toml`.
 
 Global flags: `--config <file>`, `--verbose` (debug messages).
 
 ## Vault
 
-* **Token:** `VAULT_TOKEN`, else the token from `vault login` (the configured token helper, or `~/.vault-token`). If that saved token was issued for a different `VAULT_ADDR` than the store's address, dbx refuses it rather than send it to the wrong server.
-* **One server:** every Vault store must use the same address, because one token is used for all of them.
-* **Honoured variables:** `VAULT_ADDR` (when a store has no `url`), `VAULT_TOKEN`, `VAULT_NAMESPACE`, and the TLS settings `VAULT_CACERT`, `VAULT_CAPATH`, `VAULT_CLIENT_CERT`, `VAULT_CLIENT_KEY`, `VAULT_SKIP_VERIFY` and `VAULT_TLS_SERVER_NAME`. They apply to every Vault store. `VAULT_AGENT_ADDR` is ignored.
-
-## Rex
-
-Inside a Rex terminal (`REX_SERVER` is set), with `[rex] openInNewBlock = true`, `dbx connect` opens the connection in a new Rex block by running `rex run`. The new block runs `dbx connect --here`, so the secrets are read there and never pass through Rex. If `rex run` fails or doesn't answer in about 3 seconds, dbx prints one warning and connects in the current terminal; after a timeout, a block may still open. `--here` and `--dry-run` always stay in the current terminal.
-
-The new block starts through your login shell, with your interactive startup files (such as `~/.zshrc`) and the current directory. A variable you exported by hand in the current shell only, such as a one-off `VAULT_TOKEN`, doesn't reach it; the new block then uses the token from `vault login`. If dbx fails in the new block before the client starts, it waits for Enter so you can read the error.
-
-## Log file
+- **Token:** `VAULT_TOKEN`, else the token from `vault login` (the configured token helper, or `~/.vault-token`). If that saved token was issued for a different `VAULT_ADDR` than the store's address, dbx refuses it rather than send it to the wrong server.
 
 Everything dbx prints, on stdout and stderr, is also appended to a log file: `[log] file`, else `$XDG_STATE_HOME/dbx.log`, else `~/.local/state/dbx.log`. Each line is `<RFC 3339 time> <stdout|stderr> <text>`, without colours. The file gets the same level as the terminal (`[log] level`, or debug with `--verbose`). It isn't rotated. The picker and the client's own output aren't recorded. If the file can't be written, dbx warns once and carries on.
 
@@ -118,41 +109,29 @@ Everything dbx prints, on stdout and stderr, is also appended to a log file: `[l
 
 These apply until dbx starts the client. After that, the exit code is the client's.
 
-| Code | Meaning |
-| ---: | --- |
-| 0 | Success |
-| 1 | Internal error (a bug) |
-| 64 | Usage error |
-| 65 | Secret not found (path, pass entry, or field) |
-| 66 | No config file |
-| 67 | Unknown alias |
-| 69 | Secret store unreachable |
-| 71 | The client couldn't be started |
-| 72 | The client isn't on `PATH` |
-| 77 | Secret store authentication failed |
-| 78 | Config error |
-| 130 | Cancelled |
-
-## Security notes
-
-dbx keeps secrets out of the config file, command lines, shell history, files, the log, error messages, and dbx's output. The client gets them only in its environment: `PGUSER`/`PGPASSWORD`, or `CLICKHOUSE_USER`/`CLICKHOUSE_PASSWORD`. dbx replaces itself with the client (`exec`), so no dbx process holds them afterwards.
-
-What that doesn't cover:
-
-* **Child processes:** `psql`'s own child processes (`\!`, a pager) inherit `PGPASSWORD`. A process's environment can also be readable by other processes running as your user, for example through `/proc/<pid>/environ` on Linux.
-* **Password files:** with no `password` in an entry, `~/.pgpass` still applies. A password in ClickHouse's `~/.clickhouse-client/config.xml` may take precedence over `CLICKHOUSE_PASSWORD`; this hasn't been verified yet.
-* **Removed variables:** before starting the client, dbx removes every inherited `PG*` (PostgreSQL) or `CLICKHOUSE_*` (ClickHouse) variable, and every `VAULT_*` variable. A stale `PGPASSWORD` can't reach the wrong server and the Vault token never reaches the client, but settings such as `PGSSLMODE` or `PGSSLROOTCERT` must go in the entry's `params`, for example `params = { sslmode = "verify-full", sslrootcert = "/path/ca.pem" }`. `PSQLRC`, `PSQL_HISTORY` and `PAGER` are kept.
-* **ClickHouse clients:** only current `clickhouse-client` versions, which read `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD`, are supported. Whether they do, and since which version, is still to be verified against a real server.
-* **Rex:** Rex can save a block's starting state, possibly including the client's environment, to disk. Rex mode is off by default for this reason. The test of whether Rex's restore state captures `PGPASSWORD` hasn't been run yet.
+| Code | Meaning                                       |
+| ---: | --------------------------------------------- |
+|    0 | Success                                       |
+|    1 | Internal error (a bug)                        |
+|   64 | Usage error                                   |
+|   65 | Secret not found (path, pass entry, or field) |
+|   66 | No config file                                |
+|   67 | Unknown alias                                 |
+|   69 | Secret store unreachable                      |
+|   71 | The client couldn't be started                |
+|   72 | The client isn't on `PATH`                    |
+|   77 | Secret store authentication failed            |
+|   78 | Config error                                  |
+|  130 | Cancelled                                     |
 
 ## Development setup
 
 ### Prerequisites
 
-* [mise](https://mise.jdx.dev): installs the Go toolchain and runs the project tasks.
-* Docker: runs a local Vault dev server.
-* Optional, for testing database connections: `psql` and `clickhouse-client`.
-* Optional, for testing the `pass` store: `pass` and GnuPG.
+- [mise](https://mise.jdx.dev): installs the Go toolchain and runs the project tasks.
+- Docker: runs a local Vault dev server.
+- Optional, for testing database connections: `psql` and `clickhouse-client`.
+- Optional, for testing the `pass` store: `pass` and GnuPG.
 
 ### 1. Install the toolchain
 
