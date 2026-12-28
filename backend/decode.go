@@ -92,6 +92,10 @@ func DecodeParams(where string, m map[string]any, rules ParamRules) (map[string]
 	out := map[string]any{}
 	for _, k := range sortedKeys(params) {
 		kw := where + "." + k
+		if k == "" || strings.ContainsAny(k, "= \t\r\n\v\f\x00") {
+			probs = append(probs, problem.Errorf(where, "parameter names must be non-empty and contain no whitespace, '=' or NUL"))
+			continue
+		}
 		if reserved[norm(k)] {
 			probs = append(probs, problem.Errorf(kw, "is reserved: dbx sets it from the entry's own fields (reserved: %s)", strings.Join(rules.Reserved, ", ")))
 			continue
