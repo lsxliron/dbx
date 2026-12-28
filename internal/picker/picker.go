@@ -51,9 +51,17 @@ var (
 	searchStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
 )
 
-// The number of screen lines that aren't table rows: banner (5), blank,
-// search box, blank, header, rule, blank, shortcuts.
-const chromeLines = 12
+// Screen layout, top to bottom: the banner and a blank line (only on a
+// screen tall enough, so short screens keep room for rows), the search box
+// and a blank line, the table box, which takes every line left, and the
+// shortcuts on the last line.
+const (
+	bannerLines     = 6  // the banner's 5 lines and a blank line
+	searchLines     = 2  // the search box and a blank line
+	boxChrome       = 4  // the box's top border, header, rule and bottom border
+	shortcutLines   = 1  // the shortcut line
+	minBannerHeight = 20 // the shortest screen that shows the banner
+)
 
 // Table layout: the selection marker before each row and the gap between
 // columns.
@@ -139,12 +147,22 @@ func (m *model) move(delta int) {
 	}
 }
 
-// visibleRows is how many table rows fit; 0 means no limit (size unknown).
+// showBanner reports whether the screen is tall enough for the banner.
+func (m model) showBanner() bool {
+	return m.height == 0 || m.height >= minBannerHeight
+}
+
+// visibleRows is how many table rows fit in the box; 0 means no limit (the
+// size isn't known yet).
 func (m model) visibleRows() int {
 	if m.height == 0 {
 		return 0
 	}
-	return max(m.height-chromeLines, 1)
+	above := searchLines
+	if m.showBanner() {
+		above += bannerLines
+	}
+	return max(m.height-above-boxChrome-shortcutLines, 1)
 }
 
 func (m model) Init() tea.Cmd { return nil }
@@ -483,15 +501,14 @@ func (m model) screen() string {
 	return c.Render()
 }
 
+// render draws the main screen. With the size known, it is exactly the
+// screen's height, so the shortcuts sit on the last line.
 func (m model) render() string {
-	lines := []string{
-		bannerStyle.Render(Banner),
-		"",
-		m.fit(m.searchBox()),
-		"",
-		m.table(),
-		m.fit(m.shortcuts()),
+	var lines []string
+	if m.showBanner() {
+		lines = append(lines, bannerStyle.Render(Banner), "")
 	}
+	lines = append(lines, m.fit(m.searchBox()), "", m.table(), m.fit(m.shortcuts()))
 	return strings.Join(lines, "\n")
 }
 
@@ -562,6 +579,12 @@ func columnWidths(natural []int, total int) []int {
 	return widths
 }
 
+var borderStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+
+// table draws the entries in a bordered box: the header, a rule, and the
+// rows. With the screen size known the box spans the full width and is
+// padded with empty rows to fill the height; the bottom border shows the
+// selected row's position.
 func (m model) table() string {
 	headers := []string{"NAME", "FAMILY", "DATABASE", "TAGS"}
 	rows := make([][]string, len(m.matches))
@@ -582,7 +605,13 @@ func (m model) table() string {
 			natural[i] = max(natural[i], ansi.StringWidth(c))
 		}
 	}
-	widths := columnWidths(natural, m.width)
+	// Inside the box: the screen minus the two borders and a space of
+	// padding on each side.
+	inner := 0
+	if m.width > 0 {
+		inner = max(m.width-4, markerWidth+columnGap*(len(headers)-1)+len(headers))
+	}
+	widths := columnWidths(natural, inner)
 	line := func(cells []string) string {
 		parts := make([]string, len(cells))
 		for i, c := range cells {
@@ -590,32 +619,55 @@ func (m model) table() string {
 		}
 		return strings.Join(parts, strings.Repeat(" ", columnGap))
 	}
-	rowWidth := markerWidth + columnGap*(len(widths)-1)
-	for _, w := range widths {
-		rowWidth += w
+	if inner == 0 {
+		inner = markerWidth + columnGap*(len(widths)-1)
+		for _, w := range widths {
+			inner += w
+		}
 	}
 
-	var b strings.Builder
-	b.WriteString(headerStyle.Render("  "+line(headers)) + "\n")
-	b.WriteString(dimStyle.Render(strings.Repeat("─", rowWidth)) + "\n")
-	if len(rows) == 0 {
-		b.WriteString(dimStyle.Render(cell("  no matches", rowWidth)) + "\n")
-		return b.String()
+	bar := borderStyle.Render("│")
+	edge := func(left, right, label string) string {
+		fill := inner + 2 - ansi.StringWidth(label)
+		if fill < 1 {
+			label, fill = "", inner+2
+		}
+		return borderStyle.Render(left+strings.Repeat("─", fill-min(fill, 1))) + dimStyle.Render(label) +
+			borderStyle.Render(strings.Repeat("─", min(fill, 1))+right)
+	}
+	plain := func(s string) string { return bar + " " + cell(s, inner) + " " + bar }
+
+	out := []string{
+		edge("╭", "╮", ""),
+		bar + " " + headerStyle.Render(cell("  "+line(headers), inner)) + " " + bar,
+		borderStyle.Render("├" + strings.Repeat("─", inner+2) + "┤"),
 	}
 	start, end := 0, len(rows)
 	if n := m.visibleRows(); n > 0 && len(rows) > n {
 		start, end = m.offset, min(m.offset+n, len(rows))
 	}
+	if len(rows) == 0 {
+		out = append(out, plain(dimStyle.Render("  no matches")))
+	}
 	for i := start; i < end; i++ {
 		if i == m.cursor {
-			// The whole row, tags included, is highlighted to the edge.
-			b.WriteString(selectedStyle.Render("> " + line(rows[i])))
+			// The whole row, tags included, is highlighted from border to
+			// border.
+			out = append(out, bar+selectedStyle.Render(" "+cell("> "+line(rows[i]), inner)+" ")+bar)
 		} else {
-			b.WriteString("  " + line(rows[i]))
+			out = append(out, plain("  "+line(rows[i])))
 		}
-		b.WriteString("\n")
 	}
-	return b.String()
+	// Fill the rest of the screen's height with empty rows.
+	for shown := len(out) - 3; shown < m.visibleRows(); shown++ {
+		out = append(out, plain(""))
+	}
+	label := ""
+	if len(rows) > 0 {
+		label = fmt.Sprintf(" %d/%d ", m.cursor+1, len(rows))
+	}
+	out = append(out, edge("╰", "╯", label))
+	return strings.Join(out, "\n")
 }
 
 func (m model) shortcuts() string {
