@@ -1,0 +1,4 @@
+binaries	clickhouse-client, clickhouse client (first found on PATH)
+argv	clickhouse-client --host ch.internal --port 9000
+set	CLICKHOUSE_PASSWORD=<myPass://work/clickhouse/analytics> CLICKHOUSE_USER=readonly
+remove	CLICKHOUSE_* VAULT_*

@@ -1,0 +1,84 @@
+# Example dbx config. Copy it to ~/.config/dbx/config.toml (or
+# $DBX_CONFIG_HOME/config.toml) and edit it.
+#
+# This file holds no secrets: passwords are references to a secret store, so
+# the file can be committed or shared with a team.
+#
+# Run `dbx config check` after editing it.
+
+# Optional. dbx's own messages and log file.
+[log]
+# One of "debug", "info", "warn", "error". Default "info".
+level = "info"
+# Optional. A leading ~ is expanded; a relative path is an error.
+# Default: $XDG_STATE_HOME/dbx.log, else ~/.local/state/dbx.log.
+# file = "~/.local/state/dbx.log"
+
+# Optional. Only used inside a Rex terminal (when REX_SERVER is set).
+[rex]
+# Open each connection in a new Rex block. Default false.
+openInNewBlock = false
+# Where the new block goes: "right", "below", or "window". Default "right".
+placement = "right"
+# Share of the space the new block gets, strictly between 0 and 1. Default 0.5.
+ratio = 0.5
+# Move focus to the new block. Default true.
+focus = true
+# Label the new block with the alias. Default true.
+labelWithAlias = true
+
+# A HashiCorp Vault KV store. References look like myVault://<path>#<field>.
+# The token comes from VAULT_TOKEN, else from `vault login` (the token helper
+# or ~/.vault-token). All Vault stores must use the same address.
+[secretStore.myVault]
+# "vault" or "pass".
+kind = "vault"
+# Required. The KV mount.
+mountPath = "secret"
+# Optional. Else VAULT_ADDR, read when the config is loaded.
+url = "http://localhost:1234"
+# Optional. 1 or 2. When omitted, dbx asks Vault.
+# kvVersion = 2
+
+# A pass (passwordstore.org) store. References look like myPass://<path>,
+# and the first line of the entry is the secret.
+[secretStore.myPass]
+kind = "pass"
+# Optional. A leading ~ is expanded; a relative path is an error.
+# Else PASSWORD_STORE_DIR, else ~/.password-store.
+# storeDir = "~/.password-store"
+
+# A PostgreSQL entry. Connect with `dbx connect mydb1`.
+[db.mydb1]
+# Required. "postgres" or "clickhouse".
+family = "postgres"
+# Required, at least one: "host", "host:port", "[ipv6]" or "[ipv6]:port".
+# PostgreSQL tries them in order; a missing port means 5432.
+hosts = ["localhost:5432", "localhost:5433"]
+# Optional. Used by `dbx list --tag`.
+tags = ["dev", "test"]
+# Optional. A plain value or a reference.
+username = "myVault://db/mydb1#username"
+# Optional. Must be a reference; a plain password is rejected.
+password = "myVault://db/mydb1#password"
+# Optional. Extra connection-string settings, by libpq's names. Values are
+# strings or integers. dbx clears inherited PG* variables, so set sslmode and
+# the like here.
+params = { sslmode = "disable" }
+# Optional. Default: the client's default (the username).
+database = "myPgDatabase"
+
+# A ClickHouse entry. clickhouse-client uses only the first host, on the
+# native port (9000, or 9440 with TLS), not the HTTP port 8123.
+[db.analytics]
+family = "clickhouse"
+hosts = ["ch.internal:9000"]
+# A plain username.
+username = "readonly"
+password = "myPass://work/clickhouse/analytics"
+
+# No password: PostgreSQL "trust" auth.
+[db.localdev]
+family = "postgres"
+hosts = ["localhost:5432"]
+username = "postgres"

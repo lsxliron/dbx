@@ -1,0 +1,94 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/spf13/cobra"
+
+	"github.com/lsxliron/dbx/backend"
+	"github.com/lsxliron/dbx/internal/config"
+	"github.com/lsxliron/dbx/internal/exitcode"
+)
+
+func noArgs(cmd *cobra.Command, args []string) error {
+	if err := cobra.NoArgs(cmd, args); err != nil {
+		return usageError(err)
+	}
+	return nil
+}
+
+func (a *app) configCmd() *cobra.Command {
+	cfg := &cobra.Command{
+		Use:   "config",
+		Short: "Show or check the config file",
+		Args:  noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return usageError(errors.New("missing subcommand: show or check"))
+		},
+	}
+	cfg.AddCommand(&cobra.Command{
+		Use:   "show",
+		Short: "Print the config file's path and contents, with passwords redacted",
+		Long: `Print the config file's path and its contents. Every value under a key named
+password is shown as [redacted] unless it is a reference. The contents are
+re-encoded, so comments and key order are not kept. The file isn't validated;
+use 'dbx config check' for that.`,
+		Args: noArgs,
+		RunE: a.runConfigShow,
+	})
+	cfg.AddCommand(&cobra.Command{
+		Use:   "check",
+		Short: "Validate the config file and list every problem",
+		Args:  noArgs,
+		RunE:  a.runConfigCheck,
+	})
+	return cfg
+}
+
+func (a *app) runConfigShow(*cobra.Command, []string) error {
+	path, _, err := config.Locate(a.configFlag, a.d.Env, a.d.Home, a.d.Exists)
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return exitcode.New(exitcode.NoConfig, "can't read "+path, err)
+	}
+	out := a.log.Stdout()
+	fmt.Fprintf(out, "# %s\n", path)
+	redacted, line, col, err := config.Redact(raw)
+	if err != nil {
+		fmt.Fprintf(out, "dbx: %s: syntax error at line %d, column %d\n", path, line, col)
+		return nil
+	}
+	_, _ = out.Write(redacted)
+	return nil
+}
+
+func (a *app) runConfigCheck(*cobra.Command, []string) error {
+	path, _, err := config.Locate(a.configFlag, a.d.Env, a.d.Home, a.d.Exists)
+	if err != nil {
+		return err
+	}
+	out := a.log.Stdout()
+	cfg, err := config.Load(path, backend.DecodeContext{Env: a.d.Env, Home: a.d.Home})
+	var probs *config.ProblemsError
+	switch {
+	case errors.As(err, &probs):
+		for _, line := range config.FormatAll(path, probs.Problems) {
+			fmt.Fprintln(out, "dbx: "+line)
+		}
+		return printedError{err}
+	case err != nil:
+		return err
+	case len(cfg.Warnings) > 0:
+		for _, line := range config.FormatAll(path, cfg.Warnings) {
+			fmt.Fprintln(out, "dbx: "+line)
+		}
+	default:
+		fmt.Fprintf(out, "dbx: %s: OK\n", path)
+	}
+	return nil
+}

@@ -1,0 +1,350 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	_ "github.com/lsxliron/dbx/backend/all"
+	"github.com/lsxliron/dbx/internal/exitcode"
+	"github.com/lsxliron/dbx/internal/launch"
+	"github.com/lsxliron/dbx/internal/picker"
+	"github.com/lsxliron/dbx/internal/rex"
+	_ "github.com/lsxliron/dbx/store/all"
+)
+
+const goodConfig = `
+[secretStore.myVault]
+kind = "vault"
+url = "http://127.0.0.1:1"
+mountPath = "secret"
+kvVersion = 2
+
+[db.mydb1]
+family = "postgres"
+hosts = ["localhost:5432"]
+username = "myVault://db/mydb1#username"
+password = "myVault://db/mydb1#password"
+
+[db.localdev]
+family = "postgres"
+hosts = ["localhost:5432"]
+username = "postgres"
+
+[rex]
+openInNewBlock = true
+`
+
+type harness struct {
+	t        *testing.T
+	dir      string
+	env      map[string]string
+	stdin    *bytes.Buffer
+	stdout   bytes.Buffer
+	stderr   bytes.Buffer
+	tty      bool
+	execArgv []string
+	execEnv  []string
+	execErr  error
+	rexCalls int
+	rexErr   error
+	picked   string
+}
+
+func newHarness(t *testing.T, cfg string) *harness {
+	t.Helper()
+	dir := t.TempDir()
+	h := &harness{t: t, dir: dir, stdin: &bytes.Buffer{}, env: map[string]string{
+		"DBX_CONFIG_HOME": dir,
+		"XDG_STATE_HOME":  filepath.Join(dir, "state"),
+		"PATH":            "/usr/bin",
+	}}
+	if cfg != "" {
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return h
+}
+
+func (h *harness) run(args ...string) int {
+	h.stdout.Reset()
+	h.stderr.Reset()
+	env := func(k string) (string, bool) { v, ok := h.env[k]; return v, ok }
+	environ := func() []string {
+		var out []string
+		for k, v := range h.env {
+			out = append(out, k+"="+v)
+		}
+		return out
+	}
+	return Run(args, Deps{
+		Env:     env,
+		Environ: environ,
+		Stdin:   h.stdin,
+		Stdout:  &h.stdout,
+		Stderr:  &h.stderr,
+		Home:    filepath.Join(h.dir, "home"),
+		IsTTY:   func(any) bool { return h.tty },
+		OpenTTY: func() (*os.File, error) { return os.Open(os.DevNull) },
+		Pick: func(items []picker.Item, _ *os.File) (string, error) {
+			if h.picked == "" {
+				return "", picker.ErrCancelled
+			}
+			return h.picked, nil
+		},
+		Exists: func(p string) bool { _, err := os.Stat(p); return err == nil },
+		Launcher: launch.Launcher{
+			LookPath: func(name string) (string, error) {
+				if name == "psql" {
+					return "/usr/bin/psql", nil
+				}
+				return "", exec.ErrNotFound
+			},
+			Exec: func(path string, argv, env []string) error {
+				h.execArgv, h.execEnv = argv, env
+				return h.execErr
+			},
+			Environ: environ,
+		},
+		Rex: rex.Opener{
+			Env:    env,
+			RexBin: func() (string, error) { return "/usr/bin/rex", nil },
+			Run: func(context.Context, string, []string) error {
+				h.rexCalls++
+				return h.rexErr
+			},
+			Self:  func() (string, error) { return "/bin/dbx", nil },
+			Getwd: func() (string, error) { return "/", nil },
+		},
+	})
+}
+
+func (h *harness) expect(code int, args ...string) {
+	h.t.Helper()
+	if got := h.run(args...); got != code {
+		h.t.Fatalf("dbx %q = %d, want %d\nstdout:\n%s\nstderr:\n%s", args, got, code, h.stdout.String(), h.stderr.String())
+	}
+}
+
+func TestUsageErrors(t *testing.T) {
+	h := newHarness(t, goodConfig)
+	for _, args := range [][]string{
+		{"--bogus"},
+		{"connect"},
+		{"connect", "a", "b"},
+		{"connect", "--nope", "mydb1"},
+		{"bogus"},
+		{"info", "mydb1", "--", "-x"},
+		{"list", "extra"},
+		{"config"},
+		{},
+	} {
+		h.expect(exitcode.Usage, args...)
+		if !strings.Contains(h.stderr.String(), "dbx: ") {
+			t.Errorf("%q: stderr = %q", args, h.stderr.String())
+		}
+	}
+	// Bare dbx without a terminal prints usage.
+	h.expect(exitcode.Usage)
+	if !strings.Contains(h.stderr.String(), "Usage:") {
+		t.Errorf("bare dbx stderr = %q", h.stderr.String())
+	}
+}
+
+func TestUnknownAlias(t *testing.T) {
+	h := newHarness(t, goodConfig)
+	h.expect(exitcode.UnknownAlias, "connect", "mydb2")
+	if !strings.Contains(h.stderr.String(), `dbx: unknown alias "mydb2"; did you mean "mydb1"?`) {
+		t.Errorf("stderr = %q", h.stderr.String())
+	}
+	h.expect(exitcode.UnknownAlias, "info", "zzzzzz")
+}
+
+func TestConfigErrors(t *testing.T) {
+	h := newHarness(t, `
+[db.a]
+family = "postgres"
+hosts = ["h"]
+password = "hunter2"
+[db.b]
+family = "mysql"
+`)
+	h.expect(exitcode.Config, "list")
+	lines := strings.Split(strings.TrimSpace(h.stderr.String()), "\n")
+	prefix := "dbx: " + filepath.Join(h.dir, "config.toml") + ": "
+	if len(lines) != 2 || !strings.Contains(h.stderr.String(), prefix+"db.a.password:") || !strings.Contains(h.stderr.String(), prefix+"db.b.family:") {
+		t.Errorf("stderr =\n%s", h.stderr.String())
+	}
+	if strings.Contains(h.stderr.String(), "hunter2") {
+		t.Error("config error echoes the password")
+	}
+
+	h.expect(exitcode.Config, "config", "check")
+	if !strings.Contains(h.stdout.String(), "db.b.family: unknown family") {
+		t.Errorf("check stdout = %q", h.stdout.String())
+	}
+
+	// show doesn't validate: redacted contents.
+	h.expect(0, "config", "show")
+	if !strings.Contains(h.stdout.String(), `password = "[redacted]"`) || strings.Contains(h.stdout.String(), "hunter2") {
+		t.Errorf("show stdout = %q", h.stdout.String())
+	}
+
+	h.env["DBX_CONFIG_HOME"] = filepath.Join(h.dir, "missing")
+	h.expect(exitcode.NoConfig, "list")
+}
+
+func TestConfigShowBroken(t *testing.T) {
+	h := newHarness(t, "[db.a]\npassword = \"hunter2\n")
+	h.expect(0, "config", "show")
+	out := h.stdout.String()
+	if !strings.Contains(out, "syntax error at line 2, column") || strings.Contains(out, "hunter2") {
+		t.Errorf("stdout = %q", out)
+	}
+}
+
+func TestConfigCheck(t *testing.T) {
+	h := newHarness(t, goodConfig)
+	h.expect(0, "config", "check")
+	if !strings.HasSuffix(strings.TrimSpace(h.stdout.String()), ": OK") {
+		t.Errorf("stdout = %q", h.stdout.String())
+	}
+	h = newHarness(t, "[db.c]\nfamily = \"clickhouse\"\nhosts = [\"a:9000\", \"b:9000\"]\n")
+	h.expect(0, "config", "check")
+	if !strings.Contains(h.stdout.String(), "warning: clickhouse uses only the first host") {
+		t.Errorf("warnings-only stdout = %q", h.stdout.String())
+	}
+}
+
+func TestConnectPassthrough(t *testing.T) {
+	h := newHarness(t, goodConfig)
+	h.expect(0, "connect", "localdev", "--", "-c", "select 1")
+	if want := []string{"psql", "-d", "host='localhost' port='5432'", "-c", "select 1"}; !reflect.DeepEqual(h.execArgv, want) {
+		t.Errorf("argv = %q", h.execArgv)
+	}
+	if h.rexCalls != 0 {
+		t.Error("rex called without REX_SERVER")
+	}
+	if !strings.Contains(h.stderr.String(), "dbx: connecting to localdev (postgres, localhost:5432)...") {
+		t.Errorf("stderr = %q", h.stderr.String())
+	}
+	log, err := os.ReadFile(filepath.Join(h.dir, "state", "dbx.log"))
+	if err != nil || !strings.Contains(string(log), "stderr dbx: connecting to localdev") {
+		t.Errorf("log file = %q, %v", log, err)
+	}
+}
+
+func TestRex(t *testing.T) {
+	h := newHarness(t, goodConfig)
+	h.env["REX_SERVER"] = "sock"
+	h.expect(0, "connect", "localdev")
+	if h.rexCalls != 1 || h.execArgv != nil || !strings.Contains(h.stderr.String(), "dbx: opened localdev in a new Rex block") {
+		t.Errorf("rex success: calls %d exec %q stderr %q", h.rexCalls, h.execArgv, h.stderr.String())
+	}
+
+	h.rexErr = errors.New("boom")
+	h.expect(0, "connect", "localdev")
+	if strings.Count(h.stderr.String(), "warning:") != 1 || h.execArgv == nil {
+		t.Errorf("rex failure: stderr %q exec %q", h.stderr.String(), h.execArgv)
+	}
+
+	h.rexErr = rex.ErrTimeout
+	h.expect(0, "connect", "localdev")
+	if !strings.Contains(h.stderr.String(), "a Rex block may still open") {
+		t.Errorf("timeout stderr = %q", h.stderr.String())
+	}
+
+	calls := h.rexCalls
+	h.expect(0, "connect", "--here", "localdev")
+	h.expect(0, "connect", "--dry-run", "localdev")
+	if h.rexCalls != calls {
+		t.Error("rex called with --here or --dry-run")
+	}
+}
+
+func TestPauseOnError(t *testing.T) {
+	h := newHarness(t, goodConfig)
+	h.stdin.WriteString("\nleft over")
+	// The Vault store points at a closed port, but use an auth failure:
+	// no VAULT_TOKEN and no helper token, with HOME pointing nowhere.
+	h.env["HOME"] = h.dir
+	t.Setenv("HOME", h.dir) // the Vault token helper reads the real HOME
+	t.Setenv("VAULT_CONFIG_PATH", filepath.Join(h.dir, "none.hcl"))
+	h.expect(exitcode.Auth, "connect", "--pause-on-error", "mydb1")
+	if h.stdin.String() != "left over" {
+		t.Errorf("stdin not read up to the newline: %q", h.stdin.String())
+	}
+	if strings.Count(h.stderr.String(), "no Vault token") != 1 || !strings.Contains(h.stderr.String(), "Press Enter") {
+		t.Errorf("stderr = %q", h.stderr.String())
+	}
+}
+
+func TestExecFailure(t *testing.T) {
+	h := newHarness(t, goodConfig)
+	h.execErr = errors.New("exec format error")
+	h.expect(exitcode.ExecFailed, "connect", "localdev")
+	if !strings.Contains(h.stderr.String(), "dbx: can't run /usr/bin/psql: exec format error") {
+		t.Errorf("stderr = %q", h.stderr.String())
+	}
+}
+
+func TestPicker(t *testing.T) {
+	h := newHarness(t, "")
+	h.tty = true
+	if err := os.WriteFile(filepath.Join(h.dir, "config.toml"), []byte("# empty\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.expect(0)
+	if !strings.Contains(h.stderr.String(), "dbx: no connections configured in ") {
+		t.Errorf("stderr = %q", h.stderr.String())
+	}
+
+	h = newHarness(t, goodConfig)
+	h.tty = true
+	h.expect(exitcode.Cancelled)
+	h.picked = "localdev"
+	h.expect(0)
+	if len(h.execArgv) == 0 || h.execArgv[0] != "psql" {
+		t.Errorf("picked connect argv = %q", h.execArgv)
+	}
+}
+
+func TestListAndInfo(t *testing.T) {
+	h := newHarness(t, goodConfig)
+	h.expect(0, "list", "--tag", "nope")
+	if strings.TrimSpace(h.stdout.String()) != "ALIAS\tFAMILY\tHOSTS\tDATABASE\tTAGS" {
+		t.Errorf("list = %q", h.stdout.String())
+	}
+	h.expect(0, "list", "--json")
+	if !strings.Contains(h.stdout.String(), `"unstable": true`) || strings.Contains(h.stdout.String(), "myVault") {
+		t.Errorf("json = %q", h.stdout.String())
+	}
+	h.expect(0, "info", "mydb1")
+	if !strings.Contains(h.stdout.String(), "myVault://db/mydb1#password (store myVault, vault, http://127.0.0.1:1)") {
+		t.Errorf("info = %q", h.stdout.String())
+	}
+	h.expect(0, "connect", "mydb1", "--dry-run")
+	if !strings.Contains(h.stdout.String(), "PGPASSWORD=<myVault://db/mydb1#password>") || h.execArgv != nil {
+		t.Errorf("dry-run = %q", h.stdout.String())
+	}
+}
+
+func TestCompletion(t *testing.T) {
+	h := newHarness(t, goodConfig)
+	h.expect(0, "__complete", "connect", "")
+	if !strings.Contains(h.stdout.String(), "localdev\nmydb1\n") {
+		t.Errorf("completion = %q", h.stdout.String())
+	}
+	h = newHarness(t, "broken = [")
+	h.expect(0, "__complete", "connect", "")
+	if strings.Contains(h.stdout.String(), "mydb1") || strings.Contains(h.stderr.String(), "dbx:") {
+		t.Errorf("completion with a broken config: %q / %q", h.stdout.String(), h.stderr.String())
+	}
+}

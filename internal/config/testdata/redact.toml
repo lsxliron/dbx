@@ -1,0 +1,19 @@
+# Every password below that isn't a reference must be redacted.
+password = "plain-SECRET"
+db.dotted.password = "dotted-SECRET"
+
+[db.mydb1]
+family = "postgres"
+hosts = ["localhost:5432"]
+password = "myVault://db/mydb1#password"
+
+[db.quoted]
+"password" = "quoted-SECRET"
+username = "readonly"
+
+[db.inline]
+creds = { password = "inline-SECRET" }
+params = { password = "param-SECRET" }
+
+[[servers]]
+password = "array-SECRET"

@@ -1,0 +1,9 @@
+alias	mydb1
+family	postgres
+hosts	localhost:5432, localhost:5433
+database	myPgDatabase
+tags	dev, test
+params	sslmode="disable"
+username	myVault://db/mydb1#username (store myVault, vault, http://localhost:1234)
+password	myVault://db/mydb1#password (store myVault, vault, http://localhost:1234)
+config	/home/u/.config/dbx/config.toml

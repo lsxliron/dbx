@@ -1,0 +1,261 @@
+// Package cli is dbx's command tree.
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"sort"
+	"syscall"
+
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+
+	"github.com/lsxliron/dbx/backend"
+	"github.com/lsxliron/dbx/internal/config"
+	"github.com/lsxliron/dbx/internal/exitcode"
+	"github.com/lsxliron/dbx/internal/launch"
+	"github.com/lsxliron/dbx/internal/logging"
+	"github.com/lsxliron/dbx/internal/picker"
+	"github.com/lsxliron/dbx/internal/rex"
+)
+
+// Deps holds every outside dependency, so tests can replace them.
+type Deps struct {
+	Env     func(string) (string, bool)
+	Environ func() []string
+	Stdin   io.Reader
+	Stdout  io.Writer
+	Stderr  io.Writer
+	Home    string
+	// IsTTY reports whether a stream (Stdin or Stdout) is a terminal.
+	IsTTY    func(stream any) bool
+	OpenTTY  func() (*os.File, error)
+	Pick     func(items []picker.Item, tty *os.File) (string, error)
+	Exists   func(path string) bool
+	Launcher launch.Launcher // Log is set by Run
+	Rex      rex.Opener
+}
+
+// Execute runs dbx with the production dependencies.
+func Execute(args []string) int {
+	home, _ := os.UserHomeDir()
+	return Run(args, Deps{
+		Env:     os.LookupEnv,
+		Environ: os.Environ,
+		Stdin:   os.Stdin,
+		Stdout:  os.Stdout,
+		Stderr:  os.Stderr,
+		Home:    home,
+		IsTTY: func(stream any) bool {
+			f, ok := stream.(*os.File)
+			return ok && term.IsTerminal(int(f.Fd()))
+		},
+		OpenTTY: func() (*os.File, error) { return os.OpenFile("/dev/tty", os.O_RDWR, 0) },
+		Pick:    picker.Pick,
+		Exists: func(p string) bool {
+			fi, err := os.Stat(p)
+			return err == nil && !fi.IsDir()
+		},
+		Launcher: launch.Launcher{
+			LookPath: exec.LookPath,
+			Exec:     syscall.Exec,
+			Environ:  os.Environ,
+		},
+		Rex: rex.Opener{
+			Env:    os.LookupEnv,
+			RexBin: func() (string, error) { return exec.LookPath("rex") },
+			Run:    rex.RunCommand,
+			Self:   os.Executable,
+			Getwd:  os.Getwd,
+		},
+	})
+}
+
+// app is the state shared by the commands of one run.
+type app struct {
+	d          Deps
+	log        *logging.Logger
+	configFlag string
+	verbose    bool
+}
+
+// printedError marks an error that a command already printed.
+type printedError struct{ err error }
+
+func (e printedError) Error() string { return e.err.Error() }
+func (e printedError) Unwrap() error { return e.err }
+
+func usageError(err error) error {
+	return exitcode.New(exitcode.Usage, "", err)
+}
+
+// Run executes dbx with args and returns the exit code.
+func Run(args []string, d Deps) int {
+	log := logging.NewDefault(d.Stdout, d.Stderr, d.Env, d.Home)
+	d.Launcher.Log = log
+	a := &app{d: d, log: log}
+	root := a.rootCmd()
+	root.SetArgs(args)
+	root.SetIn(d.Stdin)
+	root.SetOut(log.Stdout())
+	root.SetErr(log.Stderr())
+
+	err := root.ExecuteContext(context.Background())
+	a.printError(err)
+	log.Close()
+	return exitcode.CodeOf(err)
+}
+
+func (a *app) printError(err error) {
+	if err == nil {
+		return
+	}
+	var pe printedError
+	if errors.As(err, &pe) {
+		return
+	}
+	w := a.log.Stderr()
+	var probs *config.ProblemsError
+	if errors.As(err, &probs) {
+		for _, line := range config.FormatAll(probs.Path, probs.Problems) {
+			fmt.Fprintln(w, "dbx: "+line)
+		}
+		return
+	}
+	fmt.Fprintln(w, "dbx: "+err.Error())
+	if exitcode.CodeOf(err) == exitcode.Usage {
+		fmt.Fprintln(w, "Run 'dbx --help' for usage.")
+	}
+}
+
+func (a *app) rootCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:   "dbx",
+		Short: "Connect to databases by alias, with credentials from a secret store",
+		Long: `dbx connects to a database by its alias. It reads the entry from its config
+file, fetches the username and password from Vault or pass, and replaces
+itself with the database client (psql or clickhouse-client), passing the
+credentials in the client's environment, never on the command line.
+
+Run dbx with no arguments to pick a connection interactively.`,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := cobra.NoArgs(cmd, args); err != nil {
+				return usageError(err)
+			}
+			return nil
+		},
+		RunE: a.runPicker,
+		CompletionOptions: cobra.CompletionOptions{
+			HiddenDefaultCmd: true,
+		},
+	}
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError(err) })
+	root.PersistentFlags().StringVar(&a.configFlag, "config", "", "config file (default: see 'dbx config show')")
+	root.PersistentFlags().BoolVar(&a.verbose, "verbose", false, "print debug messages")
+	root.AddCommand(a.connectCmd(), a.listCmd(), a.infoCmd(), a.configCmd())
+	return root
+}
+
+// loadConfig finds and loads the config, then applies its [log] table and
+// prints its warnings.
+func (a *app) loadConfig() (*config.Config, error) {
+	cfg, err := a.loadQuiet()
+	if err != nil {
+		return nil, err
+	}
+	a.log.Configure(cfg.Log.Level, cfg.Log.File, a.verbose)
+	for _, w := range cfg.Warnings {
+		a.log.Warn(fmt.Sprintf("%s: %s: %s", cfg.Path, w.Where, w.Msg))
+	}
+	return cfg, nil
+}
+
+func (a *app) loadQuiet() (*config.Config, error) {
+	path, _, err := config.Locate(a.configFlag, a.d.Env, a.d.Home, a.d.Exists)
+	if err != nil {
+		return nil, err
+	}
+	return config.Load(path, backend.DecodeContext{Env: a.d.Env, Home: a.d.Home})
+}
+
+func (a *app) isTTY(stream any) bool { return a.d.IsTTY != nil && a.d.IsTTY(stream) }
+
+// completeAliases offers the config's aliases. A config that doesn't load
+// gives no completions and no error.
+func (a *app) completeAliases(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	cfg, err := a.loadQuiet()
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	return aliases(cfg), cobra.ShellCompDirectiveNoFileComp
+}
+
+func aliases(cfg *config.Config) []string {
+	out := make([]string, 0, len(cfg.DBs))
+	for alias := range cfg.DBs {
+		out = append(out, alias)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (a *app) lookup(cfg *config.Config, alias string) (config.DB, error) {
+	db, ok := cfg.DBs[alias]
+	if ok {
+		return db, nil
+	}
+	msg := fmt.Sprintf("unknown alias %q", alias)
+	if s := config.Suggest(alias, aliases(cfg)); s != "" {
+		msg += fmt.Sprintf("; did you mean %q?", s)
+	} else {
+		msg += "; run 'dbx list' to see the aliases"
+	}
+	return config.DB{}, exitcode.New(exitcode.UnknownAlias, msg, nil)
+}
+
+// runPicker is bare `dbx`: pick a connection, then connect.
+func (a *app) runPicker(cmd *cobra.Command, _ []string) error {
+	if !a.isTTY(a.d.Stdin) || !a.isTTY(a.d.Stdout) {
+		fmt.Fprint(a.log.Stderr(), cmd.UsageString())
+		return usageError(errors.New("the picker needs a terminal; use 'dbx connect <alias>'"))
+	}
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return err
+	}
+	if len(cfg.DBs) == 0 {
+		fmt.Fprintf(a.log.Stderr(), "dbx: no connections configured in %s\n", cfg.Path)
+		return nil
+	}
+	var items []picker.Item
+	for _, alias := range aliases(cfg) {
+		db := cfg.DBs[alias]
+		first := ""
+		if hosts := db.Entry.Hosts(); len(hosts) > 0 {
+			first = hosts[0].String()
+		}
+		items = append(items, picker.Item{Alias: alias, Family: db.Family, FirstHost: first, Tags: db.Tags})
+	}
+	tty, err := a.d.OpenTTY()
+	if err != nil {
+		return exitcode.New(exitcode.Internal, "can't open the terminal", err)
+	}
+	alias, err := a.d.Pick(items, tty)
+	_ = tty.Close()
+	if errors.Is(err, picker.ErrCancelled) {
+		return exitcode.New(exitcode.Cancelled, "cancelled", nil)
+	}
+	if err != nil {
+		return exitcode.New(exitcode.Internal, "picker failed", err)
+	}
+	return a.connect(cmd.Context(), cfg, alias, nil, connectOpts{})
+}
