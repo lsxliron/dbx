@@ -54,11 +54,11 @@ func TestStoresPage(t *testing.T) {
 		}
 	}
 	top := logging.StripANSI(tableLines(m)[0])
-	if !strings.HasPrefix(top, "╭─ Databases ─ Secret stores ─") {
+	if !strings.HasPrefix(top, "╭─ Databases ─ Secret Stores ─") {
 		t.Errorf("top border = %q", top)
 	}
 	// The shown page's name is highlighted, the other isn't.
-	if raw := tableLines(m)[0]; !strings.Contains(raw, tabActiveStyle.Render(" Secret stores ")) || !strings.Contains(raw, tabStyle.Render(" Databases ")) {
+	if raw := tableLines(m)[0]; !strings.Contains(raw, tabActiveStyle.Render(" Secret Stores ")) || !strings.Contains(raw, tabStyle.Render(" Databases ")) {
 		t.Errorf("tabs aren't styled by page: %q", raw)
 	}
 

@@ -751,7 +751,7 @@ func (m model) tabs() string {
 	names := []struct {
 		pg   page
 		name string
-	}{{dbPage, " Databases "}, {storePage, " Secret stores "}}
+	}{{dbPage, " Databases "}, {storePage, " Secret Stores "}}
 	parts := make([]string, len(names))
 	for i, n := range names {
 		if n.pg == m.page {
