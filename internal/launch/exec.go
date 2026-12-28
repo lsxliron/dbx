@@ -43,7 +43,7 @@ func (l *Launcher) Launch(ctx context.Context, plan LaunchPlan) error {
 	cmd := plan.Backend.Command(plan.DB.Entry, creds, plan.Passthrough)
 	env := BuildEnv(l.Environ(), plan.Backend.OwnedPrefixes(), cmd.Env)
 	argv := Argv(cand, cmd)
-	l.Log.WithField("path", path).WithField("argv", strings.Join(argv, " ")).Debug("exec")
+	l.Log.WithField("path", path).WithField("argv0", argv[0]).Debug("exec")
 
 	l.Log.Close()
 	if err := l.Exec(path, argv, env); err != nil {
