@@ -364,7 +364,7 @@ func (l *loader) decodeRex(raw toml.Primitive) {
 		default:
 			f = -1
 		}
-		if f <= 0 || f >= 1 {
+		if !(f > 0 && f < 1) {
 			l.add(problem.Errorf("rex.ratio", "must be a number between 0 and 1, exclusive"))
 		} else {
 			l.cfg.Rex.Ratio = f
