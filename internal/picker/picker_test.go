@@ -39,9 +39,44 @@ func key(s string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: 'w', Mod: tea.ModCtrl}
 	case "alt+backspace":
 		return tea.KeyPressMsg{Code: tea.KeyBackspace, Mod: tea.ModAlt}
+	case "tab":
+		return tea.KeyPressMsg{Code: tea.KeyTab}
+	case "shift+tab":
+		return tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
+	case "pgdown":
+		return tea.KeyPressMsg{Code: tea.KeyPgDown}
+	case "pgup":
+		return tea.KeyPressMsg{Code: tea.KeyPgUp}
+	case "home":
+		return tea.KeyPressMsg{Code: tea.KeyHome}
+	case "end":
+		return tea.KeyPressMsg{Code: tea.KeyEnd}
 	}
 	r := []rune(s)[0]
 	return tea.KeyPressMsg{Code: r, Text: s}
+}
+
+// TestKeyNames checks the names the picker matches are the ones bubbletea
+// gives the real keys.
+func TestKeyNames(t *testing.T) {
+	for name, msg := range map[string]tea.KeyPressMsg{
+		"tab":       {Code: tea.KeyTab},
+		"shift+tab": {Code: tea.KeyTab, Mod: tea.ModShift},
+		"pgdown":    {Code: tea.KeyPgDown},
+		"pgup":      {Code: tea.KeyPgUp},
+		"home":      {Code: tea.KeyHome},
+		"end":       {Code: tea.KeyEnd},
+		"space":     {Code: tea.KeySpace, Text: " "},
+		"ctrl+d":    {Code: 'd', Mod: tea.ModCtrl},
+	} {
+		if got := msg.String(); got != name {
+			t.Errorf("%s key is named %q", name, got)
+		}
+	}
+	// Tab types nothing into the search box.
+	if got := keyText(tea.KeyPressMsg{Code: tea.KeyTab}); got != "" {
+		t.Errorf("tab types %q", got)
+	}
 }
 
 // press sends each key; a key of more than one character that isn't a
@@ -229,7 +264,7 @@ func TestView(t *testing.T) {
 	text := logging.StripANSI(v.Content)
 	for _, want := range []string{
 		bannerLast(),                         // banner
-		"press / to search",                  // search box
+		"Press / to search",                  // search box
 		"NAME", "FAMILY", "DATABASE", "TAGS", // columns
 		"> analytics", "clickhouse", "-", "prod", // selected row
 		"mydb1", "myPgDatabase", "dev, test", // other rows
@@ -258,9 +293,10 @@ func TestScrolling(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		many = append(many, Item{Alias: string(rune('a'+i%26)) + string(rune('a'+i/26)), Family: "postgres"})
 	}
-	// 25 lines: banner and blank line, search 2, box chrome 4, shortcuts 1.
-	// 12 lines: too short for the banner, so 12-2-4-1 = 5 rows.
-	for _, tt := range []struct{ height, rows int }{{25, 25 - bannerLines - 2 - 4 - 1}, {12, 5}} {
+	// 25 lines: banner and blank line, search box, hint and blank line (3),
+	// box chrome 4, shortcuts 1.
+	// 12 lines: too short for the banner, so 12-3-4-1 = 4 rows.
+	for _, tt := range []struct{ height, rows int }{{25, 25 - bannerLines - searchLines - boxChrome - shortcutLines}, {12, 4}} {
 		next, _ := newModel(many).Update(tea.WindowSizeMsg{Width: 80, Height: tt.height})
 		m := next.(model)
 		for i := 0; i < 15; i++ {

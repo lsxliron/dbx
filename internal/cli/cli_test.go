@@ -57,6 +57,7 @@ type harness struct {
 	rexErr   error
 	picked   string
 	items    []picker.Item
+	stores   []picker.Store
 	version  string
 }
 
@@ -96,8 +97,9 @@ func (h *harness) run(args ...string) int {
 		Home:    filepath.Join(h.dir, "home"),
 		IsTTY:   func(any) bool { return h.tty },
 		OpenTTY: func() (*os.File, error) { return os.Open(os.DevNull) },
-		Pick: func(items []picker.Item, version string, _ *os.File) (string, error) {
+		Pick: func(items []picker.Item, stores []picker.Store, version string, _ *os.File) (string, error) {
 			h.items = items
+			h.stores = stores
 			h.version = version
 			if h.picked == "" {
 				return "", picker.ErrCancelled
@@ -317,6 +319,11 @@ func TestPicker(t *testing.T) {
 	if len(h.items) != 2 || !strings.HasPrefix(h.items[1].Config, "[db.mydb1]\nfamily = \"postgres\"\n") ||
 		!strings.Contains(h.items[1].Config, `password = "myVault://db/mydb1#password"`) {
 		t.Errorf("picker items = %+v", h.items)
+	}
+	wantStores := []picker.Store{{Name: "myVault", Kind: "vault",
+		Config: "[secretStore.myVault]\nkind = \"vault\"\nurl = \"http://127.0.0.1:1\"\nmountPath = \"secret\"\nkvVersion = 2\n"}}
+	if !reflect.DeepEqual(h.stores, wantStores) {
+		t.Errorf("picker stores = %+v, want %+v", h.stores, wantStores)
 	}
 	if h.version != version.String() || h.version == "" {
 		t.Errorf("picker version = %q, want %q", h.version, version.String())

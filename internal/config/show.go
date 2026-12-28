@@ -66,35 +66,50 @@ func redactValue(v any) {
 	}
 }
 
-// entryKeyOrder is the order EntryTOML writes the usual keys in; any other
-// key follows, sorted.
-var entryKeyOrder = []string{"family", "hosts", "database", "tags", "username", "password", "params"}
+// entryKeyOrder and storeKeyOrder are the orders EntryTOML and StoreTOML
+// write the usual keys in; any other key follows, sorted.
+var (
+	entryKeyOrder = []string{"family", "hosts", "database", "tags", "username", "password", "params"}
+	storeKeyOrder = []string{"kind", "url", "mountPath", "kvVersion", "storeDir"}
+)
 
 // EntryTOML returns the [db.<alias>] table of a config file as TOML, for the
 // picker's config view. Passwords are redacted as in Redact. Comments aren't
 // kept, because the table is decoded and written out again; tables nested in
 // the entry, such as params, are written inline.
 func EntryTOML(raw []byte, alias string) (string, error) {
+	return tableTOML(raw, "db", alias, entryKeyOrder)
+}
+
+// StoreTOML returns the [secretStore.<name>] table of a config file as TOML,
+// for the picker's config view, written the same way as EntryTOML.
+func StoreTOML(raw []byte, name string) (string, error) {
+	return tableTOML(raw, "secretStore", name, storeKeyOrder)
+}
+
+// tableTOML writes the [<section>.<name>] table, with the keys in order
+// first.
+func tableTOML(raw []byte, section, name string, order []string) (string, error) {
 	var tree map[string]any
 	if _, err := toml.Decode(string(raw), &tree); err != nil {
 		return "", errors.New("the config file doesn't parse")
 	}
-	dbs, _ := tree["db"].(map[string]any)
-	entry, ok := dbs[alias].(map[string]any)
+	tables, _ := tree[section].(map[string]any)
+	entry, ok := tables[name].(map[string]any)
 	if !ok {
 		return "", errors.New("no such entry")
 	}
 	redactTree(entry)
 
 	keys := make([]string, 0, len(entry))
-	for _, k := range entryKeyOrder {
+	for _, k := range order {
 		if _, ok := entry[k]; ok {
 			keys = append(keys, k)
 		}
 	}
 	var rest []string
 	for k := range entry {
-		if !contains(entryKeyOrder, k) {
+		if !contains(order, k) {
 			rest = append(rest, k)
 		}
 	}
@@ -102,7 +117,7 @@ func EntryTOML(raw []byte, alias string) (string, error) {
 	keys = append(keys, rest...)
 
 	var b strings.Builder
-	b.WriteString("[db." + tomlKey(alias) + "]\n")
+	b.WriteString("[" + section + "." + tomlKey(name) + "]\n")
 	for _, k := range keys {
 		v, err := tomlValue(entry[k])
 		if err != nil {

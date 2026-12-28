@@ -8,13 +8,16 @@ import (
 
 // Config is a loaded, validated config file.
 type Config struct {
-	Path     string   // the main config file
-	Files    []string // Path, then every imported file, in the order read
-	Log      LogConfig
-	Rex      RexConfig
-	Stores   map[string]store.Instance
-	DBs      map[string]DB
-	Warnings []problem.Problem
+	Path   string   // the main config file
+	Files  []string // Path, then every imported file, in the order read
+	Log    LogConfig
+	Rex    RexConfig
+	Stores map[string]store.Instance
+	// StoreSources maps each store's name to the config file it is defined
+	// in.
+	StoreSources map[string]string
+	DBs          map[string]DB
+	Warnings     []problem.Problem
 }
 
 // LogConfig is the [log] table.
@@ -66,8 +69,9 @@ func defaults() *Config {
 			Focus:          true,
 			LabelWithAlias: true,
 		},
-		Stores: map[string]store.Instance{},
-		DBs:    map[string]DB{},
+		Stores:       map[string]store.Instance{},
+		StoreSources: map[string]string{},
+		DBs:          map[string]DB{},
 	}
 }
 
