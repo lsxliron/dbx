@@ -257,18 +257,70 @@ func TestScrolling(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		many = append(many, Item{Alias: string(rune('a'+i%26)) + string(rune('a'+i/26)), Family: "postgres"})
 	}
-	next, _ := newModel(many).Update(tea.WindowSizeMsg{Width: 80, Height: chromeLines + 5})
-	m := next.(model)
-	for i := 0; i < 10; i++ {
-		m, _ = press(m, "j")
+	// 25 lines: banner 6, search 2, box chrome 4, shortcuts 1, so 12 rows.
+	// 12 lines: too short for the banner, so 12-2-4-1 = 5 rows.
+	for _, tt := range []struct{ height, rows int }{{25, 12}, {12, 5}} {
+		next, _ := newModel(many).Update(tea.WindowSizeMsg{Width: 80, Height: tt.height})
+		m := next.(model)
+		for i := 0; i < 15; i++ {
+			m, _ = press(m, "j")
+		}
+		text := logging.StripANSI(m.View().Content)
+		if rows := strings.Count(text, "postgres"); rows != tt.rows {
+			t.Errorf("height %d: %d rows shown, want %d:\n%s", tt.height, rows, tt.rows, text)
+		}
+		if !strings.Contains(text, "> "+many[15].Alias) || !strings.Contains(text, " 16/30 ") {
+			t.Errorf("height %d: selected row or position not shown:\n%s", tt.height, text)
+		}
+		if got := strings.Contains(text, "|_) >"); got != (tt.height >= minBannerHeight) {
+			t.Errorf("height %d: banner shown = %v", tt.height, got)
+		}
 	}
-	text := logging.StripANSI(m.View().Content)
-	rows := strings.Count(text, "postgres")
-	if rows != 5 {
-		t.Errorf("%d rows shown, want 5:\n%s", rows, text)
-	}
-	if !strings.Contains(text, "> "+many[10].Alias) {
-		t.Errorf("selected row not visible:\n%s", text)
+}
+
+// TestFillsHeight checks the screen is exactly the terminal's height, with
+// the table in a box that grows to fill it and the shortcuts on the last
+// line.
+func TestFillsHeight(t *testing.T) {
+	for _, h := range []int{12, 20, 30, 50} {
+		for _, w := range []int{50, 80, 140} {
+			m := sized(newModel(items), w, h)
+			lines := strings.Split(logging.StripANSI(m.View().Content), "\n")
+			if len(lines) != h {
+				t.Errorf("%dx%d: %d lines, want %d", w, h, len(lines), h)
+				continue
+			}
+			if !strings.HasPrefix(lines[h-1], "j down") {
+				t.Errorf("%dx%d: last line is %q, want the shortcuts", w, h, lines[h-1])
+			}
+			// The box: top border, header, rule, rows, bottom border just
+			// above the shortcuts; every box line spans the full width.
+			bottom := h - 2
+			if !strings.HasPrefix(lines[bottom], "╰") || !strings.HasSuffix(lines[bottom], "╯") {
+				t.Errorf("%dx%d: line %d isn't the box's bottom: %q", w, h, bottom, lines[bottom])
+			}
+			top := -1
+			for i, l := range lines {
+				if strings.HasPrefix(l, "╭") {
+					top = i
+					break
+				}
+			}
+			if top < 0 || !strings.HasPrefix(lines[top+2], "├") {
+				t.Fatalf("%dx%d: no box header:\n%s", w, h, strings.Join(lines, "\n"))
+			}
+			for i := top; i <= bottom; i++ {
+				if ansi.StringWidth(lines[i]) != w {
+					t.Errorf("%dx%d: box line %d is %d wide: %q", w, h, i, ansi.StringWidth(lines[i]), lines[i])
+				}
+				if i > top && i < bottom && i != top+2 && (!strings.HasPrefix(lines[i], "│") || !strings.HasSuffix(lines[i], "│")) {
+					t.Errorf("%dx%d: box line %d lacks its borders: %q", w, h, i, lines[i])
+				}
+			}
+			if !strings.Contains(lines[bottom], " 1/3 ") {
+				t.Errorf("%dx%d: bottom border lacks the position: %q", w, h, lines[bottom])
+			}
+		}
 	}
 }
 
@@ -284,16 +336,15 @@ func tableLines(m model) []string {
 	inTable := false
 	for _, l := range lines {
 		plain := logging.StripANSI(l)
-		if strings.Contains(plain, "NAME") && strings.Contains(plain, "TAGS") {
+		if strings.HasPrefix(plain, "╭") {
 			inTable = true
 		}
-		if !inTable {
-			continue
+		if inTable {
+			out = append(out, l)
 		}
-		if strings.TrimSpace(plain) == "" {
+		if strings.HasPrefix(plain, "╰") {
 			break
 		}
-		out = append(out, l)
 	}
 	return out
 }
@@ -319,7 +370,7 @@ func TestFullWidthAndResize(t *testing.T) {
 	}
 	// Wide: the columns spread across the screen rather than packing left.
 	m = sized(m, 120, 40)
-	header := logging.StripANSI(tableLines(m)[0])
+	header := logging.StripANSI(tableLines(m)[1])
 	if i := strings.Index(header, "TAGS"); i < 80 {
 		t.Errorf("TAGS starts at column %d at width 120:\n%s", i, header)
 	}
@@ -340,7 +391,7 @@ func TestHighlightCoversTags(t *testing.T) {
 	m, _ := press(sized(newModel(items), 100, 40), "j", "j") // mydb1, which has tags
 	var row string
 	for _, l := range tableLines(m) {
-		if strings.HasPrefix(logging.StripANSI(l), "> ") {
+		if strings.HasPrefix(logging.StripANSI(l), "│ > ") {
 			row = l
 		}
 	}
@@ -348,14 +399,21 @@ func TestHighlightCoversTags(t *testing.T) {
 	if !strings.Contains(plain, "mydb1") || !strings.Contains(plain, "dev, test") {
 		t.Fatalf("selected row = %q", plain)
 	}
-	// The row is one styled run: it starts with a style and no text follows
-	// the final reset.
-	last := strings.LastIndex(row, "\x1b[")
-	if !strings.HasPrefix(row, "\x1b[") || logging.StripANSI(row[last:]) != "" {
-		t.Errorf("highlight doesn't cover the whole row: %q", row)
+	// Between the borders, the row is one styled run that spans the whole
+	// inside of the box: it starts with the highlight style and no text
+	// follows its final reset.
+	bar := borderStyle.Render("│")
+	inside, ok := strings.CutPrefix(row, bar)
+	inside, ok2 := strings.CutSuffix(inside, bar)
+	if !ok || !ok2 {
+		t.Fatalf("selected row lacks its borders: %q", row)
 	}
-	if ansi.StringWidth(row) != 100 {
-		t.Errorf("highlight is %d wide, want 100", ansi.StringWidth(row))
+	last := strings.LastIndex(inside, "\x1b[")
+	if !strings.HasPrefix(inside, "\x1b[") || logging.StripANSI(inside[last:]) != "" {
+		t.Errorf("highlight doesn't cover the whole row: %q", inside)
+	}
+	if ansi.StringWidth(inside) != 98 {
+		t.Errorf("highlight is %d wide, want 98 (the box's inside)", ansi.StringWidth(inside))
 	}
 }
 
