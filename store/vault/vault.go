@@ -135,8 +135,12 @@ func (in *Instance) ParseRef(rest string) (store.Ref, error) {
 	return vaultRef{store: in.name, path: path, field: field}, nil
 }
 
-// client builds the Vault client. The address is set after NewClient, so it
-// overrides any VAULT_AGENT_ADDR that DefaultConfig read.
+// client builds the Vault client for the store's address. DefaultConfig
+// reads VAULT_AGENT_ADDR, which NewClient would use instead of the address
+// (for a unix:// agent, by routing connections to its socket). The agent
+// address is cleared before NewClient, and SetAddress afterwards sets the
+// store's address again, so neither VAULT_AGENT_ADDR nor VAULT_ADDR decides
+// where the token goes.
 func (in *Instance) client(token string) (*api.Client, error) {
 	cfg := api.DefaultConfig()
 	if cfg.Error != nil {

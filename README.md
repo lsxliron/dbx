@@ -73,7 +73,7 @@ hosts = ["orders.prod:5432"]
 password = "myVault://db/orders#password"   # a store from another file is fine
 ```
 
-- Paths are relative to the file that lists them; `~/` and globs work, for example `~/.config/dbx/conf.d/*.toml`. A glob's matches are read in name order, and it never matches the file it is written in. Imported files can import others; an import cycle is an error.
+- Paths are relative to the file that lists them; `~/` and globs work, for example `~/.config/dbx/conf.d/*.toml`. Only what you write in the import is glob syntax: a folder name such as `[team]` in the path of the importing file or your home folder is taken literally. A glob's matches are read in name order, and it never matches the file it is written in. Imported files can import others; an import cycle is an error.
 - Imported files hold `[db.*]`, `[secretStore.*]` and `[imports]`; `[log]` and `[rex]` belong in the main file.
 - Each alias and store name may be defined once across all files. A duplicate, a missing file or an import cycle is an error, and the message names the file. A glob that matches nothing is only a warning.
 - `dbx info <alias>` shows which file an entry is in, and `dbx config show` prints every file.
@@ -104,6 +104,11 @@ Global flags: `--config <file>`, `--verbose` (debug messages).
 - **Token:** `VAULT_TOKEN`, else the token from `vault login` (the configured token helper, or `~/.vault-token`). If that saved token was issued for a different `VAULT_ADDR` than the store's address, dbx refuses it rather than send it to the wrong server. It also refuses when `VAULT_ADDR` is set but isn't an `http://` or `https://` URL, since it can't tell which server the token is for.
 
 Everything dbx prints, on stdout and stderr, is also appended to a log file: `[log] file`, else `$XDG_STATE_HOME/dbx.log`, else `~/.local/state/dbx.log`. Each line is `<RFC 3339 time> <stdout|stderr> <text>`, without colours. The file gets the same level as the terminal (`[log] level`, or debug with `--verbose`). It isn't rotated. The picker and the client's own output aren't recorded. If the file can't be written, dbx warns once and carries on.
+
+## Security notes
+
+- **ClickHouse client config:** `clickhouse-client` uses the `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD` dbx sets only when its own config has no `user`, `password` or `ssh_key_file`. A `connections_credentials` entry named after the host does the same. Such a config file wins, so you'd connect as someone else or fail to log in. dbx can't override it without putting the password in the command line, so before starting the client it prints a warning naming the file and the setting, for example `dbx: warning: /Users/you/.clickhouse-client/config.xml sets password; clickhouse-client uses it instead of the password dbx provides`. Remove the setting, or start the client yourself. dbx checks the file the client will load: `--config-file`/`-C` if you pass one after `--`, else the first of `./clickhouse-client.*`, `$XDG_CONFIG_HOME/clickhouse/config.*` (`~/.config/clickhouse/`), `~/.clickhouse-client/config.*` and `/etc/clickhouse-client/config.*`, plus the files in its `config.d/` and `conf.d/` folders.
+- **`~/.pgpass`:** `psql` uses `PGPASSWORD` when dbx sets it; for an entry without a `password`, `~/.pgpass` still applies.
 
 ## Exit codes
 

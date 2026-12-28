@@ -270,6 +270,57 @@ func TestImportErrors(t *testing.T) {
 		})
 		failDir(t, dir, "a.toml: imports.paths: import cycle:")
 	})
+	// The folders an import is relative to are literal, even when their
+	// names look like glob syntax. A folder [team] would otherwise be a
+	// character class matching the folders t, e, a and m.
+	t.Run("glob characters in the config's folder", func(t *testing.T) {
+		root := writeFiles(t, map[string]string{
+			"[team]/config.toml":     "[imports]\npaths = [\"prod.toml\", \"conf.d/*.toml\", \"../*?/x.toml\"]\n",
+			"[team]/prod.toml":       db("prod"),
+			"[team]/conf.d/dev.toml": db("dev"),
+			"t/prod.toml":            db("wrongprod"),
+			"t/conf.d/other.toml":    db("wrongdev"),
+			"ab/x.toml":              db("xab"),
+		})
+		cfg, err := Load(filepath.Join(root, "[team]", "config.toml"), backendDC(t.TempDir()))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		// "../*?/x.toml" is the user's own pattern: it still matches ab/.
+		if got := sortedKeys(cfg.DBs); !slices.Equal(got, []string{"dev", "prod", "xab"}) {
+			t.Errorf("aliases = %v, want dev, prod, xab", got)
+		}
+		if len(cfg.Warnings) != 0 {
+			t.Errorf("warnings = %v", cfg.Warnings)
+		}
+		// A literal import that doesn't exist is an error, not a warning.
+		root = writeFiles(t, map[string]string{
+			"[team]/config.toml": "[imports]\npaths = [\"missing.toml\"]\n",
+			"t/missing.toml":     db("wrong"),
+		})
+		_, err = Load(filepath.Join(root, "[team]", "config.toml"), backendDC(t.TempDir()))
+		if err == nil || !strings.Contains(err.Error(), "missing.toml") {
+			t.Errorf("missing literal import: err = %v", err)
+		}
+	})
+
+	t.Run("glob characters in the home folder", func(t *testing.T) {
+		root := writeFiles(t, map[string]string{
+			"h[1]/p.toml":        db("p"),
+			"h[1]/conf.d/c.toml": db("c"),
+			"h1/p.toml":          db("wrongp"),
+			"h1/conf.d/w.toml":   db("wrongc"),
+		})
+		home := filepath.Join(root, "h[1]")
+		cfg, err := Parse("/elsewhere/config.toml", []byte("[imports]\npaths = [\"~/p.toml\", \"~/conf.d/*.toml\"]\n"), backendDC(home))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if got := sortedKeys(cfg.DBs); !slices.Equal(got, []string{"c", "p"}) {
+			t.Errorf("aliases = %v, want c, p", got)
+		}
+	})
+
 	t.Run("a ~/ glob", func(t *testing.T) {
 		home := writeFiles(t, map[string]string{
 			".config/dbx/conf.d/dev.toml":  db("dev"),

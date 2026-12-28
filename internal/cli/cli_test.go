@@ -255,6 +255,34 @@ func TestConfigCheckUsesLogSettings(t *testing.T) {
 	}
 }
 
+// TestConfigShowUsesLogSettings is TestConfigCheckUsesLogSettings for
+// config show, which also shows configs that don't load.
+func TestConfigShowUsesLogSettings(t *testing.T) {
+	custom := filepath.Join(t.TempDir(), "custom.log")
+	h := newHarness(t, "[log]\nfile = \""+custom+"\"\n"+goodConfig)
+	h.expect(0, "config", "show")
+	if b, err := os.ReadFile(custom); err != nil || !strings.Contains(string(b), "[log]") {
+		t.Errorf("custom log = %q, %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "state", "dbx.log")); err == nil {
+		t.Error("output also went to the default log file")
+	}
+	// A config with errors, or one that doesn't parse, uses the default.
+	for _, text := range []string{
+		"[log]\nfile = \"" + custom + "2\"\n[db.x]\nfamily = \"nope\"\n",
+		"[log]\nfile = \"" + custom + "2\"\nbroken = [\n",
+	} {
+		h = newHarness(t, text)
+		h.expect(0, "config", "show")
+		if _, err := os.Stat(custom + "2"); err == nil {
+			t.Errorf("%q: used the log file of a config that doesn't load", text)
+		}
+		if b, err := os.ReadFile(filepath.Join(h.dir, "state", "dbx.log")); err != nil || !strings.Contains(string(b), "# ") {
+			t.Errorf("%q: default log = %q, %v", text, b, err)
+		}
+	}
+}
+
 func TestConnectPassthrough(t *testing.T) {
 	h := newHarness(t, goodConfig)
 	h.expect(0, "connect", "localdev", "--", "-c", "select 1")

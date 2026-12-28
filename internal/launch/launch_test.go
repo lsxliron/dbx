@@ -300,6 +300,43 @@ func TestLaunchClickHouseFallback(t *testing.T) {
 	}
 }
 
+// TestLaunchClickHouseConfigWarning checks dbx warns, before exec, when
+// clickhouse-client's own config would replace the credentials dbx passes.
+// The client config is found through the client's environment and working
+// folder.
+func TestLaunchClickHouseConfigWarning(t *testing.T) {
+	fx := &fakeExec{}
+	l, logPath, errb := newLauncher(t, map[string]string{"clickhouse-client": "/usr/bin/clickhouse-client"}, fx)
+	home := t.TempDir()
+	conf := filepath.Join(home, ".clickhouse-client", "config.xml")
+	if err := os.MkdirAll(filepath.Dir(conf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(conf, []byte("<config><password>x</password></config>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	environ := l.Environ
+	l.Environ = func() []string { return append(environ(), "HOME="+home) }
+	l.Getwd = func() (string, error) { return t.TempDir(), nil }
+	if err := l.Launch(context.Background(), Plan(loadDB(t, "analytics"), nil)); err != nil {
+		t.Fatal(err)
+	}
+	want := "dbx: warning: " + conf + " sets password; clickhouse-client uses it instead of the password dbx provides"
+	if !strings.Contains(errb.String(), want) || !fx.called {
+		t.Errorf("stderr = %q, exec called %v", errb.String(), fx.called)
+	}
+	if b, _ := os.ReadFile(logPath); !strings.Contains(string(b), conf+" sets password") {
+		t.Errorf("log file = %s", b)
+	}
+	// PostgreSQL has no such check.
+	fx, errb2 := &fakeExec{}, (*bytes.Buffer)(nil)
+	l, _, errb2 = newLauncher(t, map[string]string{"psql": "/usr/bin/psql"}, fx)
+	l.Environ = func() []string { return append(environ(), "HOME="+home) }
+	if err := l.Launch(context.Background(), Plan(loadDB(t, "mydb1"), nil)); err != nil || strings.Contains(errb2.String(), "warning") {
+		t.Errorf("postgres: %v, stderr %q", err, errb2.String())
+	}
+}
+
 func TestLaunchFailures(t *testing.T) {
 	// Not found, including a match only in the current directory.
 	for _, found := range []map[string]string{nil, {"psql": "dot"}} {

@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -292,6 +294,50 @@ func TestVaultAgentAddrIgnored(t *testing.T) {
 	}
 }
 
+// TestVaultAgentSocketIgnored checks a VAULT_AGENT_ADDR that names a unix
+// socket gets no request, and so never sees the token: the Vault library
+// routes every connection to such a socket when the client is made, and a
+// later SetAddress doesn't undo that.
+func TestVaultAgentSocketIgnored(t *testing.T) {
+	f := newFake()
+	f.routes["/v1/secret/data/db/x"] = v2Secret(map[string]any{"p": "v"})
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	// A short path: unix socket paths are limited to about 100 bytes.
+	dir, err := os.MkdirTemp("", "va")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sock := filepath.Join(dir, "agent.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var agentTokens []string
+	agent := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		agentTokens = append(agentTokens, r.Header.Get("X-Vault-Token"))
+		mu.Unlock()
+		http.Error(w, "agent", http.StatusInternalServerError)
+	})}
+	go func() { _ = agent.Serve(ln) }()
+	defer agent.Close()
+
+	t.Setenv("VAULT_AGENT_ADDR", "unix://"+sock)
+	got, err := resolve(t, instance(t, srv, ""), "db/x#p")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(agentTokens) != 0 {
+		t.Fatalf("the agent socket got %d requests (tokens %q)", len(agentTokens), agentTokens)
+	}
+	if err != nil || len(got) != 1 {
+		t.Errorf("resolve = %v, %v", got, err)
+	}
+}
+
 func TestGetToken(t *testing.T) {
 	const store1 = "http://vault.example:8200"
 	norm, _ := NormalizeAddr(store1)
@@ -371,7 +417,8 @@ func TestNormalizeAddr(t *testing.T) {
 			t.Errorf("%q → %q, %q → %q (%v %v)", p[0], a, p[1], b, err1, err2)
 		}
 	}
-	for _, bad := range []string{"localhost:1234", "ftp://x", "", "http://"} {
+	// "http://:8200" has a port but no host name.
+	for _, bad := range []string{"localhost:1234", "ftp://x", "", "http://", "http://:8200", "https://:443/v1"} {
 		if _, err := NormalizeAddr(bad); err == nil {
 			t.Errorf("NormalizeAddr(%q) succeeded", bad)
 		}
