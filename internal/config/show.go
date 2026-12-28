@@ -3,6 +3,9 @@ package config
 import (
 	"bytes"
 	"errors"
+	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 
@@ -60,5 +63,112 @@ func redactValue(v any) {
 		for _, item := range val {
 			redactValue(item)
 		}
+	}
+}
+
+// entryKeyOrder is the order EntryTOML writes the usual keys in; any other
+// key follows, sorted.
+var entryKeyOrder = []string{"family", "hosts", "database", "tags", "username", "password", "params"}
+
+// EntryTOML returns the [db.<alias>] table of a config file as TOML, for the
+// picker's config view. Passwords are redacted as in Redact. Comments aren't
+// kept, because the table is decoded and written out again; tables nested in
+// the entry, such as params, are written inline.
+func EntryTOML(raw []byte, alias string) (string, error) {
+	var tree map[string]any
+	if _, err := toml.Decode(string(raw), &tree); err != nil {
+		return "", errors.New("the config file doesn't parse")
+	}
+	dbs, _ := tree["db"].(map[string]any)
+	entry, ok := dbs[alias].(map[string]any)
+	if !ok {
+		return "", errors.New("no such entry")
+	}
+	redactTree(entry)
+
+	keys := make([]string, 0, len(entry))
+	for _, k := range entryKeyOrder {
+		if _, ok := entry[k]; ok {
+			keys = append(keys, k)
+		}
+	}
+	var rest []string
+	for k := range entry {
+		if !contains(entryKeyOrder, k) {
+			rest = append(rest, k)
+		}
+	}
+	sort.Strings(rest)
+	keys = append(keys, rest...)
+
+	var b strings.Builder
+	b.WriteString("[db." + tomlKey(alias) + "]\n")
+	for _, k := range keys {
+		v, err := tomlValue(entry[k])
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(tomlKey(k) + " = " + v + "\n")
+	}
+	return b.String(), nil
+}
+
+// tomlKey writes a key bare when it can be, quoted otherwise.
+func tomlKey(k string) string {
+	if k != "" && ref.ValidName(k) {
+		return k
+	}
+	return strconv.Quote(k)
+}
+
+// tomlValue writes one value. Tables are written inline.
+func tomlValue(v any) (string, error) {
+	switch val := v.(type) {
+	case map[string]any:
+		if len(val) == 0 {
+			return "{}", nil
+		}
+		keys := make([]string, 0, len(val))
+		for k := range val {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, len(keys))
+		for i, k := range keys {
+			s, err := tomlValue(val[k])
+			if err != nil {
+				return "", err
+			}
+			parts[i] = tomlKey(k) + " = " + s
+		}
+		return "{ " + strings.Join(parts, ", ") + " }", nil
+	case []map[string]any:
+		parts := make([]string, len(val))
+		for i, t := range val {
+			s, err := tomlValue(t)
+			if err != nil {
+				return "", err
+			}
+			parts[i] = s
+		}
+		return "[" + strings.Join(parts, ", ") + "]", nil
+	case []any:
+		parts := make([]string, len(val))
+		for i, item := range val {
+			s, err := tomlValue(item)
+			if err != nil {
+				return "", err
+			}
+			parts[i] = s
+		}
+		return "[" + strings.Join(parts, ", ") + "]", nil
+	default:
+		// Scalars: let the encoder write them, so strings are escaped the
+		// TOML way.
+		var buf bytes.Buffer
+		if err := toml.NewEncoder(&buf).Encode(map[string]any{"v": val}); err != nil {
+			return "", errors.New("can't write a value")
+		}
+		return strings.TrimSpace(strings.TrimPrefix(buf.String(), "v = ")), nil
 	}
 }

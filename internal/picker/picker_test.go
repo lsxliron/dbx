@@ -1,17 +1,21 @@
 package picker
 
 import (
+	"reflect"
+	"strings"
 	"testing"
-	"time"
 
-	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/lsxliron/dbx/internal/logging"
 )
 
 var items = []Item{
-	{Alias: "analytics", Family: "clickhouse", FirstHost: "ch.internal:9000"},
-	{Alias: "localdev", Family: "postgres", FirstHost: "localhost:5432"},
-	{Alias: "mydb1", Family: "postgres", FirstHost: "localhost:5432", Tags: []string{"dev", "test"}},
+	{Alias: "analytics", Family: "clickhouse", Hosts: []string{"ch.internal:9000"}, Stores: []string{"myPass"}, Tags: []string{"prod"}},
+	{Alias: "localdev", Family: "postgres", Hosts: []string{"localhost:5432"}},
+	{Alias: "mydb1", Family: "postgres", Database: "myPgDatabase",
+		Hosts: []string{"localhost:5432", "replica.internal:5433"}, Stores: []string{"myVault"}, Tags: []string{"dev", "test"}},
 }
 
 func key(s string) tea.KeyPressMsg {
@@ -20,116 +24,383 @@ func key(s string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: tea.KeyEnter}
 	case "esc":
 		return tea.KeyPressMsg{Code: tea.KeyEscape}
+	case "up":
+		return tea.KeyPressMsg{Code: tea.KeyUp}
 	case "down":
 		return tea.KeyPressMsg{Code: tea.KeyDown}
+	case "backspace":
+		return tea.KeyPressMsg{Code: tea.KeyBackspace}
 	case "ctrl+c":
 		return tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+	case "ctrl+u":
+		return tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl}
+	case "ctrl+w":
+		return tea.KeyPressMsg{Code: 'w', Mod: tea.ModCtrl}
+	case "alt+backspace":
+		return tea.KeyPressMsg{Code: tea.KeyBackspace, Mod: tea.ModAlt}
 	}
 	r := []rune(s)[0]
 	return tea.KeyPressMsg{Code: r, Text: s}
 }
 
-// send delivers msg and runs the resulting commands (filtering is
-// asynchronous), feeding their messages back. It reports whether the program
-// quit.
-func send(m model, msg tea.Msg) (model, bool) {
-	queue := []tea.Msg{msg}
-	quit := false
-	for len(queue) > 0 {
-		msg, queue = queue[0], queue[1:]
-		next, cmd := m.Update(msg)
-		m = next.(model)
-		queue = append(queue, run(cmd, &quit)...)
-	}
-	return m, quit
-}
-
-// run executes cmd and keeps only the messages the model needs: filter
-// results and quit. Commands that don't return promptly (cursor blink, status
-// timers) are dropped.
-func run(cmd tea.Cmd, quit *bool) []tea.Msg {
-	if cmd == nil {
-		return nil
-	}
-	ch := make(chan tea.Msg, 1)
-	go func() { ch <- cmd() }()
-	var msg tea.Msg
-	select {
-	case msg = <-ch:
-	case <-time.After(50 * time.Millisecond):
-		return nil
-	}
-	switch msg := msg.(type) {
-	case tea.QuitMsg:
-		*quit = true
-	case tea.BatchMsg:
-		var out []tea.Msg
-		for _, c := range msg {
-			out = append(out, run(c, quit)...)
-		}
-		return out
-	case list.FilterMatchesMsg:
-		return []tea.Msg{msg}
-	}
-	return nil
-}
-
-func typed(m model, keys ...string) (model, bool) {
-	var quit bool
+// press sends each key; a key of more than one character that isn't a
+// named key is typed letter by letter.
+func press(m model, keys ...string) (model, bool) {
 	for _, k := range keys {
-		m, quit = send(m, key(k))
-		if quit {
-			return m, true
+		next, cmd := m.Update(key(k))
+		m = next.(model)
+		if cmd != nil {
+			if _, ok := cmd().(tea.QuitMsg); ok {
+				return m, true
+			}
 		}
 	}
 	return m, false
 }
 
-func TestEnterOnSecondItem(t *testing.T) {
-	m, quit := typed(newModel(items), "down", "enter")
-	if !quit || m.chosen != "localdev" || m.cancelled {
-		t.Errorf("chosen %q quit %v cancelled %v", m.chosen, quit, m.cancelled)
+func typeText(m model, s string) model {
+	for _, r := range s {
+		m, _ = press(m, string(r))
 	}
+	return m
 }
 
-func TestCancel(t *testing.T) {
-	for _, k := range []string{"esc", "ctrl+c", "q"} {
-		m, quit := typed(newModel(items), k)
-		if !quit || !m.cancelled || m.chosen != "" {
-			t.Errorf("%s: quit %v cancelled %v", k, quit, m.cancelled)
+func visible(m model) []string {
+	var out []string
+	for _, i := range m.matches {
+		out = append(out, m.items[i].Alias)
+	}
+	return out
+}
+
+func TestNavigateAndSelect(t *testing.T) {
+	tests := []struct {
+		keys []string
+		want string
+	}{
+		{[]string{"enter"}, "analytics"},
+		{[]string{"j", "enter"}, "localdev"},
+		{[]string{"j", "j", "j", "j", "enter"}, "mydb1"}, // stops at the last row
+		{[]string{"j", "j", "k", "enter"}, "localdev"},
+		{[]string{"k", "enter"}, "analytics"}, // stops at the first row
+		{[]string{"down", "down", "up", "enter"}, "localdev"},
+	}
+	for _, tt := range tests {
+		m, quit := press(newModel(items), tt.keys...)
+		if !quit || m.chosen != tt.want || m.cancelled {
+			t.Errorf("%v: chosen %q quit %v", tt.keys, m.chosen, quit)
 		}
 	}
 }
 
-func TestFilter(t *testing.T) {
-	m, quit := typed(newModel(items), "/", "m", "y", "q")
-	if quit {
-		t.Fatal("q quit while filtering")
+func TestQuit(t *testing.T) {
+	for _, k := range []string{"q", "ctrl+c"} {
+		m, quit := press(newModel(items), k)
+		if !quit || !m.cancelled {
+			t.Errorf("%s: quit %v cancelled %v", k, quit, m.cancelled)
+		}
 	}
-	if got := m.list.FilterValue(); got != "myq" {
-		t.Errorf("filter = %q", got)
-	}
-	m, _ = send(m, tea.KeyPressMsg{Code: tea.KeyBackspace})
-	if got := m.list.FilterValue(); got != "my" {
-		t.Errorf("filter after backspace = %q", got)
-	}
-	if n := len(m.list.VisibleItems()); n != 1 {
-		t.Errorf("visible = %d, want 1", n)
-	}
-	m, quit = send(m, key("enter"))
-	if !quit || m.chosen != "mydb1" {
-		t.Errorf("enter while filtering: chosen %q quit %v", m.chosen, quit)
+	// Esc outside the search box does nothing.
+	if _, quit := press(newModel(items), "esc"); quit {
+		t.Error("esc quit")
 	}
 }
 
-func TestItemText(t *testing.T) {
-	if d := items[2].Description(); d != "postgres · localhost:5432 · dev, test" {
-		t.Errorf("Description = %q", d)
+func TestSearch(t *testing.T) {
+	m, _ := press(newModel(items), "/")
+	if !m.searching {
+		t.Fatal("/ didn't open the search box")
 	}
-	if items[0].Title() != "analytics" || items[2].FilterValue() != "mydb1 postgres localhost:5432 dev test" {
-		t.Error("Title/FilterValue")
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		{"local", []string{"localdev", "mydb1"}},    // name (and localhost)
+		{"localdev", []string{"localdev"}},          // name
+		{"analy", []string{"analytics"}},            // name prefix
+		{"click", []string{"analytics"}},            // family
+		{"POSTGRES", []string{"localdev", "mydb1"}}, // case-insensitive
+		{"replica", []string{"mydb1"}},              // any host, not only the first
+		{"myvault", []string{"mydb1"}},              // secret store name
+		{"mypass", []string{"analytics"}},           // secret store name
+		{"mypgdata", []string{"mydb1"}},             // database
+		{"postgres 5433", []string{"mydb1"}},        // every word must match
+		{"prod", []string{"analytics"}},             // a tag
+		{"TEST", []string{"mydb1"}},                 // a tag, any case
+		{"test postgres", []string{"mydb1"}},        // a tag and another field
+		{"zzz", nil},
 	}
-	if v := newModel(items).View(); !v.AltScreen || v.Content == "" {
-		t.Error("View")
+	for _, tt := range tests {
+		s, _ := press(m, "ctrl+u")
+		s = typeText(s, tt.query)
+		if got := visible(s); strings.Join(got, ",") != strings.Join(tt.want, ",") {
+			t.Errorf("%q: visible %v, want %v", tt.query, got, tt.want)
+		}
+	}
+
+	// j, k and q are typed into the box while it has focus.
+	s := typeText(m, "jkq")
+	if s.query != "jkq" || s.cancelled {
+		t.Errorf("query %q cancelled %v", s.query, s.cancelled)
+	}
+	s, _ = press(s, "backspace")
+	if s.query != "jk" {
+		t.Errorf("after backspace %q", s.query)
+	}
+
+	// Enter keeps the filter and returns to the table; a second Enter picks
+	// the highlighted match.
+	s, _ = press(m, "ctrl+u")
+	s = typeText(s, "postgres")
+	s, quit := press(s, "enter")
+	if quit || s.searching || s.query != "postgres" || strings.Join(visible(s), ",") != "localdev,mydb1" {
+		t.Fatalf("enter in search: quit %v searching %v query %q visible %v", quit, s.searching, s.query, visible(s))
+	}
+	text := logging.StripANSI(s.View().Content)
+	if strings.Contains(text, "analytics") || !strings.Contains(text, "Search: postgres") || !strings.Contains(text, "esc clear search") {
+		t.Errorf("filtered view:\n%s", text)
+	}
+	s, quit = press(s, "j", "enter")
+	if !quit || s.chosen != "mydb1" {
+		t.Errorf("enter after filtering: chosen %q", s.chosen)
+	}
+
+	// The arrow keys move within the matches while typing.
+	s = typeText(m, "postgres")
+	s, _ = press(s, "down", "enter", "enter")
+	if s.chosen != "mydb1" {
+		t.Errorf("arrows in search: chosen %q", s.chosen)
+	}
+
+	// Esc outside the box clears an applied filter; / edits it again.
+	s = typeText(m, "click")
+	s, _ = press(s, "enter", "/")
+	if !s.searching || s.query != "click" {
+		t.Errorf("/ after enter: searching %v query %q", s.searching, s.query)
+	}
+	s, _ = press(s, "enter", "esc")
+	if s.query != "" || len(s.matches) != 3 {
+		t.Errorf("esc after enter: query %q matches %d", s.query, len(s.matches))
+	}
+
+	// Esc clears the search and gives j/k/q back.
+	s = typeText(m, "click")
+	s, _ = press(s, "esc")
+	if s.searching || s.query != "" || len(s.matches) != 3 {
+		t.Errorf("esc: searching %v query %q matches %d", s.searching, s.query, len(s.matches))
+	}
+	if _, quit := press(s, "q"); !quit {
+		t.Error("q doesn't quit after esc")
+	}
+
+	// Enter with no matches does nothing.
+	s = typeText(m, "zzz")
+	if _, quit := press(s, "enter"); quit {
+		t.Error("enter quit with no matches")
+	}
+
+	// Ctrl-W and Alt-Backspace delete the last word.
+	for _, k := range []string{"ctrl+w", "alt+backspace"} {
+		s = typeText(m, "post local  ")
+		s, _ = press(s, k)
+		if s.query != "post " || strings.Join(visible(s), ",") != "localdev,mydb1" {
+			t.Errorf("%s: query %q visible %v", k, s.query, visible(s))
+		}
+		s, _ = press(s, k)
+		if s.query != "" || len(s.matches) != 3 {
+			t.Errorf("%s twice: query %q", k, s.query)
+		}
+	}
+
+	// Pasting goes into the box.
+	next, _ := m.Update(tea.PasteMsg{Content: "ch.internal"})
+	if got := visible(next.(model)); len(got) != 1 || got[0] != "analytics" {
+		t.Errorf("paste: %v", got)
+	}
+}
+
+func TestView(t *testing.T) {
+	m := newModel(items)
+	v := m.View()
+	if !v.AltScreen {
+		t.Error("not in the alternate screen")
+	}
+	text := logging.StripANSI(v.Content)
+	for _, want := range []string{
+		"\\__,_|_.__/_/\\_\\",                // banner
+		"press / to search",                  // search box
+		"NAME", "FAMILY", "DATABASE", "TAGS", // columns
+		"> analytics", "clickhouse", "-", "prod", // selected row
+		"mydb1", "myPgDatabase", "dev, test", // other rows
+		"j down", "k up", "/ search", "enter select", "q quit", // shortcuts
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("view lacks %q:\n%s", want, text)
+		}
+	}
+	for _, hidden := range []string{"localhost:5432", "myVault"} {
+		if strings.Contains(text, hidden) {
+			t.Errorf("view shows %q:\n%s", hidden, text)
+		}
+	}
+
+	s, _ := press(m, "/")
+	s = typeText(s, "zzz")
+	text = logging.StripANSI(s.View().Content)
+	if !strings.Contains(text, "Search: zzz█") || !strings.Contains(text, "no matches") || !strings.Contains(text, "esc clear search") || !strings.Contains(text, "enter done") {
+		t.Errorf("search view:\n%s", text)
+	}
+}
+
+func TestScrolling(t *testing.T) {
+	var many []Item
+	for i := 0; i < 30; i++ {
+		many = append(many, Item{Alias: string(rune('a'+i%26)) + string(rune('a'+i/26)), Family: "postgres"})
+	}
+	next, _ := newModel(many).Update(tea.WindowSizeMsg{Width: 80, Height: chromeLines + 5})
+	m := next.(model)
+	for i := 0; i < 10; i++ {
+		m, _ = press(m, "j")
+	}
+	text := logging.StripANSI(m.View().Content)
+	rows := strings.Count(text, "postgres")
+	if rows != 5 {
+		t.Errorf("%d rows shown, want 5:\n%s", rows, text)
+	}
+	if !strings.Contains(text, "> "+many[10].Alias) {
+		t.Errorf("selected row not visible:\n%s", text)
+	}
+}
+
+func sized(m model, w, h int) model {
+	next, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+	return next.(model)
+}
+
+// tableLines returns the raw header, rule and row lines of the view.
+func tableLines(m model) []string {
+	lines := strings.Split(m.View().Content, "\n")
+	var out []string
+	inTable := false
+	for _, l := range lines {
+		plain := logging.StripANSI(l)
+		if strings.Contains(plain, "NAME") && strings.Contains(plain, "TAGS") {
+			inTable = true
+		}
+		if !inTable {
+			continue
+		}
+		if strings.TrimSpace(plain) == "" {
+			break
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+func TestFullWidthAndResize(t *testing.T) {
+	m := newModel(items)
+	for _, w := range []int{120, 70, 50, 30} {
+		m = sized(m, w, 40)
+		for _, l := range tableLines(m) {
+			if got := ansi.StringWidth(l); got != w {
+				t.Errorf("width %d: line is %d wide: %q", w, got, logging.StripANSI(l))
+			}
+		}
+		for _, l := range strings.Split(m.View().Content, "\n") {
+			if ansi.StringWidth(l) > w {
+				t.Errorf("width %d: line overflows: %q", w, logging.StripANSI(l))
+			}
+		}
+	}
+	// Narrow: long cells are cut with an ellipsis.
+	if text := logging.StripANSI(m.View().Content); !strings.Contains(text, "…") {
+		t.Errorf("no truncation at width 30:\n%s", text)
+	}
+	// Wide: the columns spread across the screen rather than packing left.
+	m = sized(m, 120, 40)
+	header := logging.StripANSI(tableLines(m)[0])
+	if i := strings.Index(header, "TAGS"); i < 80 {
+		t.Errorf("TAGS starts at column %d at width 120:\n%s", i, header)
+	}
+	for _, col := range []string{"FAMILY", "DATABASE"} {
+		if i := strings.Index(header, col); i < 25 {
+			t.Errorf("%s starts at column %d at width 120:\n%s", col, i, header)
+		}
+	}
+
+	// Wide again: nothing is cut.
+	m = sized(m, 120, 40)
+	if text := logging.StripANSI(m.View().Content); strings.Contains(text, "…") || !strings.Contains(text, "myPgDatabase") {
+		t.Errorf("cut at width 120:\n%s", text)
+	}
+}
+
+func TestHighlightCoversTags(t *testing.T) {
+	m, _ := press(sized(newModel(items), 100, 40), "j", "j") // mydb1, which has tags
+	var row string
+	for _, l := range tableLines(m) {
+		if strings.HasPrefix(logging.StripANSI(l), "> ") {
+			row = l
+		}
+	}
+	plain := logging.StripANSI(row)
+	if !strings.Contains(plain, "mydb1") || !strings.Contains(plain, "dev, test") {
+		t.Fatalf("selected row = %q", plain)
+	}
+	// The row is one styled run: it starts with a style and no text follows
+	// the final reset.
+	last := strings.LastIndex(row, "\x1b[")
+	if !strings.HasPrefix(row, "\x1b[") || logging.StripANSI(row[last:]) != "" {
+		t.Errorf("highlight doesn't cover the whole row: %q", row)
+	}
+	if ansi.StringWidth(row) != 100 {
+		t.Errorf("highlight is %d wide, want 100", ansi.StringWidth(row))
+	}
+}
+
+func TestUppercaseTyping(t *testing.T) {
+	m, _ := press(newModel(items), "/")
+	// Text reported, as most terminals do.
+	s := typeText(m, "MyVAULT")
+	if s.query != "MyVAULT" || strings.Join(visible(s), ",") != "mydb1" {
+		t.Errorf("query %q visible %v", s.query, visible(s))
+	}
+	// Shift reported without text.
+	s = m
+	for _, k := range []tea.KeyPressMsg{
+		{Code: 'c', ShiftedCode: 'C', Mod: tea.ModShift},
+		{Code: 'l', Mod: tea.ModShift},
+		{Code: 'i'},
+	} {
+		next, _ := s.Update(k)
+		s = next.(model)
+	}
+	if s.query != "CLi" || strings.Join(visible(s), ",") != "analytics" {
+		t.Errorf("shifted keys: query %q visible %v", s.query, visible(s))
+	}
+	// Ctrl and Alt combinations aren't typed.
+	next, _ := s.Update(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	if next.(model).query != "CLi" {
+		t.Errorf("ctrl+x typed: %q", next.(model).query)
+	}
+}
+
+func TestColumnWidths(t *testing.T) {
+	tests := []struct {
+		natural []int
+		total   int
+		want    []int
+	}{
+		{[]int{5, 8, 6, 4}, 0, []int{5, 8, 6, 4}},          // unknown width
+		{[]int{5, 8, 6, 4}, 40, []int{6, 9, 7, 7}},         // spare width shared equally; the last gets the remainder
+		{[]int{20, 10, 30, 30}, 51, []int{10, 10, 10, 10}}, // shared equally
+		{[]int{4, 10, 30, 30}, 51, []int{4, 10, 13, 13}},   // narrow ones keep their width
+		{[]int{4, 4, 4, 4}, 5, []int{1, 1, 1, 1}},          // never below 1
+	}
+	for _, tt := range tests {
+		if got := columnWidths(tt.natural, tt.total); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("columnWidths(%v, %d) = %v, want %v", tt.natural, tt.total, got, tt.want)
+		}
 	}
 }

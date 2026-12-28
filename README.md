@@ -62,7 +62,7 @@ A `username` or `password` that contains `://` is a reference to a secret store:
 
 ## Commands
 
-* `dbx`: pick a connection interactively (type to filter, Enter to connect, Esc, Ctrl-C or `q` to cancel). It needs a terminal.
+* `dbx`: pick a connection interactively. It fills the terminal width and shows each entry's name, family, database and tags. Keys: `j` down, `k` up, `/` search, `y` view config, Enter connect, `q` quit. `y` opens a read-only popup (half the screen wide, three quarters high) with the selected entry's `[db.<alias>]` table, with TOML syntax highlighting. Long lines wrap; `j`/`k`, PgUp/PgDn and `g`/`G` scroll it, and Esc, `q` or `y` close it. The table is re-encoded from the parsed file, so comments aren't shown. The search box filters live as you type, on name, family, database, tags, hosts and secret store name, ignoring case; every word must match. While typing, the arrow keys move, Ctrl-W deletes a word, Enter keeps the filter and returns to the list, and Esc clears the search. Esc in the list also clears an applied filter. It needs a terminal.
 * `dbx connect <alias> [--here] [--dry-run] [-- <client args>]`: connect. Arguments after `--` go to the client, for example `dbx connect mydb1 -- -c 'select 1'`. `--dry-run` shows the client, its arguments, and the variables dbx would set, with references in place of secrets; it reads no secret and runs nothing.
 * `dbx list [--tag <t>]... [--json]`: list the connections. `--tag` keeps entries with any of the given tags. **`--json` is unstable:** its shape (`schemaVersion` 0, `"unstable": true`) may change. It never includes usernames or references.
 * `dbx info <alias>`: show an entry, its references and their stores. It doesn't contact a store.

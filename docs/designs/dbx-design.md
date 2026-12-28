@@ -514,8 +514,11 @@ env:  <inherited, minus CLICKHOUSE_* and VAULT_*> + CLICKHOUSE_USER=readonly + C
 ### Picker
 
 *   **Where it runs:** only when stdin and stdout are both terminals. Otherwise bare `dbx` prints usage and exits 64.
-*   **Rendering:** on `/dev/tty`, through bubbletea's input and output options. It lists the aliases with family, first host, and tags, with type-to-filter.
-*   **Keys:** Enter chooses. Esc or Ctrl-C cancels, and so does `q` when the user isn't typing a filter: exit 130.
+*   **Rendering:** on `/dev/tty`, through bubbletea's input and output options. From top to bottom: a "dbx" ASCII-art banner, a search box, a table with the columns NAME, FAMILY, DATABASE and TAGS, and the keyboard shortcuts. The table fills the terminal width and is laid out again on every resize: when the screen is wider than the table, the spare width is shared equally across the four columns, so they spread over the whole screen; when it is narrower, narrow columns keep their width and wide ones share the rest and are cut with "…". The selected row is highlighted across the full width, tags included. The list scrolls to keep the selected row visible.
+*   **Tags:** free-form strings for the user's own labels, shown in the table and matched by the search. They never affect the connection.
+*   **Keys:** `j` down, `k` up, `/` search, Enter chooses, `q` quits (exit 130). Ctrl-C also quits, though it isn't listed.
+*   **Config view:** `y` on a row opens a read-only popup over the centre of the screen, 50% of the screen wide and 75% high (at least 40×10, never larger than the screen), laid out again on resize, with that entry's `[db.<alias>]` table and TOML syntax highlighting (table headers, keys, strings, references, numbers and booleans, punctuation and comments each styled). The table comes from `config.EntryTOML`: it's decoded and written out again, with the usual keys first and nested tables inline, so comments aren't kept. Passwords are redacted as in `config show`, though a valid config only holds references. Lines too long for the popup wrap, with continuation rows indented, so no text is hidden. When the table is taller than the popup it scrolls vertically: `j`/`k` or the arrows move a row, PgDn/Space/Ctrl-D and PgUp/Ctrl-U a page, `g`/Home and `G`/End jump to the top and end; a scrollbar on the right and a "first–last of total" count in the title show the position. Esc, `q` or `y` close the popup; Ctrl-C quits. Nothing in the popup changes the config.
+*   **Search:** `/` focuses the search box on the main screen (not a popup). The table filters live as the user types. It matches the name, family, database, tags, hosts and the names of the secret stores the entry's credentials come from, ignoring case in both the query and the fields; every word must match. While the box has focus, keys are typed into it, Ctrl-W (or Alt-Backspace) deletes a word, the arrow keys move, Enter keeps the filter and returns to the table, and Esc clears the search. In the table, Esc clears an applied filter.
 *   **No entries:** with zero entries, it prints `dbx: no connections configured in <path>` to stderr and exits 0.
 *   **After a choice:** `Program.Run` returns with the terminal restored, and the connect flow continues from step 2. Rex mode can still apply.
 
@@ -875,7 +878,6 @@ Module: `github.com/lsxliron/dbx`. Go version: the `go` directive matches `mise.
 *   `github.com/hashicorp/vault/api` v1.23.0. Its packages `api/cliconfig` and `api/tokenhelper` are part of the same module (checked with `go list`), so they're not separate dependencies.
 *   `github.com/sirupsen/logrus`
 *   `charm.land/bubbletea/v2` v2.4.1
-*   `charm.land/bubbles/v2` v2.2.2
 *   `charm.land/lipgloss/v2` v2.1.1
 *   `golang.org/x/term`, for terminal detection.
 
@@ -1408,10 +1410,10 @@ Each phase ends with `go build ./... && go test ./...` passing.
 
 *   **Type / Scope:** library (a bubbletea model).
 *   **Proposed Changes:**
-    *   `type Item struct{ Alias, Family, FirstHost string; Tags []string }`.
+    *   `type Item struct{ Alias, Family, Database string; Hosts, Stores, Tags []string; Config string }`. `Stores` holds the names of the secret stores the credentials come from; `Config` is the entry's table as TOML, for the config view.
     *   `var ErrCancelled = errors.New("cancelled")`.
     *   `Pick(items []Item, tty *os.File) (alias string, err error)`. The caller guarantees that `items` isn't empty.
-    *   A `bubbles/list` model with filtering. Enter returns the alias. Esc, Ctrl-C, and `q` (when no filter is being typed) return `ErrCancelled`.
+    *   A bubbletea model drawn with lipgloss: banner, search box, table and shortcuts, as in the Picker section. `j`/`k` move, `/` focuses the live search, Enter returns the alias, and `q` (outside the search box) or Ctrl-C returns `ErrCancelled`. The table scrolls to keep the selected row visible.
     *   The program reads from and writes to `tty`.
     *   `Pick` returns only after the program has exited and restored the terminal.
 
@@ -1419,10 +1421,9 @@ Each phase ends with `go build ./... && go test ./...` passing.
 
 *   **Type / Scope:** unit test of the model's update function.
 *   **Proposed Changes:**
-    *   Enter on the second item returns its alias.
-    *   Esc and Ctrl-C cancel.
-    *   `q` cancels when not filtering, and is typed into the filter when filtering.
-    *   Filtering narrows the items.
+    *   `j`, `k` and the arrow keys move, stopping at either end; Enter returns the selected alias.
+    *   `q` and Ctrl-C cancel; Esc outside the search box doesn't.
+    *   Search: each searched field matches (name, family, database, any tag, any host, store name), case-insensitively and on every word; `j`, `k` and `q` are typed into the box; Ctrl-W deletes a word; Enter keeps the filter and returns to the table, showing only the matches; Esc clears it.
 
 #### 39. `internal/ui/list.go`, `internal/ui/info.go`, `internal/ui/dryrun.go` (Create)
 

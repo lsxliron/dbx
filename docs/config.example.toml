@@ -55,7 +55,8 @@ family = "postgres"
 # Required, at least one: "host", "host:port", "[ipv6]" or "[ipv6]:port".
 # PostgreSQL tries them in order; a missing port means 5432.
 hosts = ["localhost:5432", "localhost:5433"]
-# Optional. Used by `dbx list --tag`.
+# Optional. Free-form labels for your own use; they never affect the
+# connection. The picker shows them, and `dbx list --tag` filters on them.
 tags = ["dev", "test"]
 # Optional. A plain value or a reference.
 username = "myVault://db/mydb1#username"

@@ -1,51 +1,150 @@
 // Package picker is the interactive connection picker shown by plain `dbx`.
+//
+// The screen has, from top to bottom: a "dbx" banner, a search box, a table
+// of connections (name, family, database, tags), and the keyboard shortcuts.
+// Pressing / focuses the search box; typing filters the table as you type,
+// and Enter keeps the filter and returns to the table. Pressing y opens a
+// read-only popup with the selected entry's config.
 package picker
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
-	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Item is one connection in the picker.
 type Item struct {
-	Alias, Family, FirstHost string
-	Tags                     []string
+	Alias    string
+	Family   string
+	Database string
+	Hosts    []string // searched, not shown
+	Stores   []string // secret stores the credentials come from; searched, not shown
+	Tags     []string
+	Config   string // the entry's [db.<alias>] table as TOML, for the y view
 }
 
 // ErrCancelled means the user left the picker without choosing.
 var ErrCancelled = errors.New("cancelled")
 
-func (i Item) Title() string { return i.Alias }
-func (i Item) Description() string {
-	d := i.Family + " · " + i.FirstHost
-	if len(i.Tags) > 0 {
-		d += " · " + strings.Join(i.Tags, ", ")
-	}
-	return d
-}
-func (i Item) FilterValue() string {
-	return strings.Join(append([]string{i.Alias, i.Family, i.FirstHost}, i.Tags...), " ")
-}
+// Banner is the ASCII-art title.
+const Banner = `     _ _
+  __| | |____  __
+ / _' | '_ \ \/ /
+| (_| | |_) >  <
+ \__,_|_.__/_/\_\`
+
+var (
+	bannerStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
+	headerStyle   = lipgloss.NewStyle().Bold(true)
+	selectedStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color("6"))
+	dimStyle      = lipgloss.NewStyle().Faint(true)
+	keyStyle      = lipgloss.NewStyle().Bold(true)
+	searchStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+)
+
+// The number of screen lines that aren't table rows: banner (5), blank,
+// search box, blank, header, rule, blank, shortcuts.
+const chromeLines = 12
+
+// Table layout: the selection marker before each row and the gap between
+// columns.
+const (
+	markerWidth = 2
+	columnGap   = 3
+)
 
 type model struct {
-	list      list.Model
+	items     []Item
+	matches   []int // indexes into items that match the query
+	cursor    int   // index into matches
+	offset    int   // first visible row, for scrolling
+	query     string
+	searching bool // the search box has focus
+	width     int  // terminal width; 0 until known
+	height    int  // terminal height; 0 until known
 	chosen    string
 	cancelled bool
+
+	viewing    bool // the config popup is open
+	viewItem   int  // index into items of the entry shown
+	viewOffset int  // first body line shown, for scrolling
 }
 
 func newModel(items []Item) model {
-	li := make([]list.Item, len(items))
-	for i, it := range items {
-		li[i] = it
+	m := model{items: items}
+	m.filter()
+	return m
+}
+
+// searchText is what the query is matched against: name, family, database,
+// tags, hosts and secret store names.
+func (it Item) searchText() []string {
+	fields := []string{it.Alias, it.Family, it.Database}
+	fields = append(fields, it.Tags...)
+	fields = append(fields, it.Hosts...)
+	return append(fields, it.Stores...)
+}
+
+// matches reports whether every word of query is a case-insensitive
+// substring of one of the item's searched fields.
+func (it Item) matches(query string) bool {
+	fields := it.searchText()
+	for _, word := range strings.Fields(strings.ToLower(query)) {
+		found := false
+		for _, f := range fields {
+			if strings.Contains(strings.ToLower(f), word) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
 	}
-	l := list.New(li, list.NewDefaultDelegate(), 80, 20)
-	l.Title = "dbx: pick a connection"
-	l.DisableQuitKeybindings() // the model handles quitting itself
-	return model{list: l}
+	return true
+}
+
+func (m *model) filter() {
+	m.matches = m.matches[:0]
+	for i, it := range m.items {
+		if it.matches(m.query) {
+			m.matches = append(m.matches, i)
+		}
+	}
+	m.cursor, m.offset = 0, 0
+}
+
+func (m *model) move(delta int) {
+	if len(m.matches) == 0 {
+		return
+	}
+	m.cursor = min(max(m.cursor+delta, 0), len(m.matches)-1)
+	if rows := m.visibleRows(); rows > 0 {
+		if m.cursor < m.offset {
+			m.offset = m.cursor
+		} else if m.cursor >= m.offset+rows {
+			m.offset = m.cursor - rows + 1
+		}
+		// After the window grows, show as many rows as fit.
+		m.offset = max(min(m.offset, len(m.matches)-rows), 0)
+	}
+}
+
+// visibleRows is how many table rows fit; 0 means no limit (size unknown).
+func (m model) visibleRows() int {
+	if m.height == 0 {
+		return 0
+	}
+	return max(m.height-chromeLines, 1)
 }
 
 func (m model) Init() tea.Cmd { return nil }
@@ -53,42 +152,488 @@ func (m model) Init() tea.Cmd { return nil }
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.list.SetSize(msg.Width, msg.Height)
-		return m, nil
+		m.width, m.height = msg.Width, msg.Height
+		m.move(0)
+	case tea.PasteMsg:
+		if m.searching {
+			m.query += strings.ReplaceAll(msg.Content, "\n", " ")
+			m.filter()
+		}
 	case tea.KeyPressMsg:
-		key := msg.String()
-		if key == "ctrl+c" {
-			m.cancelled = true
+		return m.key(msg)
+	}
+	return m, nil
+}
+
+func (m model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	k := msg.String()
+	if m.viewing {
+		return m.popupKey(k)
+	}
+	switch k {
+	case "ctrl+c": // always quits, though it isn't listed
+		m.cancelled = true
+		return m, tea.Quit
+	case "enter":
+		if m.searching {
+			// Keep the filter and go back to the table.
+			m.searching = false
+			if strings.TrimSpace(m.query) == "" {
+				m.query = ""
+			}
+			return m, nil
+		}
+		if len(m.matches) > 0 {
+			m.chosen = m.items[m.matches[m.cursor]].Alias
 			return m, tea.Quit
 		}
-		filtering := m.list.FilterState() == list.Filtering
-		switch {
-		case key == "enter":
-			// While typing a filter, Enter picks the highlighted match.
-			if sel, ok := m.list.SelectedItem().(Item); ok {
-				m.chosen = sel.Alias
-				return m, tea.Quit
+		return m, nil
+	case "up":
+		m.move(-1)
+		return m, nil
+	case "down":
+		m.move(1)
+		return m, nil
+	}
+
+	if m.searching {
+		switch k {
+		case "esc":
+			m.searching, m.query = false, ""
+			m.filter()
+		case "backspace":
+			if m.query != "" {
+				_, size := utf8.DecodeLastRuneInString(m.query)
+				m.query = m.query[:len(m.query)-size]
+				m.filter()
 			}
-			if !filtering {
-				return m, nil
+		case "ctrl+u":
+			m.query = ""
+			m.filter()
+		case "ctrl+w", "alt+backspace":
+			m.query = deleteWord(m.query)
+			m.filter()
+		default:
+			if t := keyText(msg); t != "" {
+				m.query += t
+				m.filter()
 			}
-		case key == "esc" && m.list.FilterState() == list.Unfiltered:
-			m.cancelled = true
-			return m, tea.Quit
-		case key == "q" && !filtering:
-			m.cancelled = true
-			return m, tea.Quit
+		}
+		return m, nil
+	}
+
+	switch k {
+	case "j":
+		m.move(1)
+	case "k":
+		m.move(-1)
+	case "/":
+		m.searching = true
+	case "y":
+		if len(m.matches) > 0 {
+			m.viewing, m.viewItem, m.viewOffset = true, m.matches[m.cursor], 0
+		}
+	case "esc":
+		if m.query != "" {
+			m.query = ""
+			m.filter()
+		}
+	case "q":
+		m.cancelled = true
+		return m, tea.Quit
+	}
+	return m, nil
+}
+
+// popupKey handles keys while the config popup is open. The popup is
+// read-only: it scrolls and closes.
+func (m model) popupKey(k string) (tea.Model, tea.Cmd) {
+	page := m.popupBodyRows()
+	switch k {
+	case "ctrl+c":
+		m.cancelled = true
+		return m, tea.Quit
+	case "esc", "q", "y":
+		m.viewing = false
+	case "j", "down":
+		m.scrollPopup(1)
+	case "k", "up":
+		m.scrollPopup(-1)
+	case "pgdown", "space", "ctrl+d":
+		m.scrollPopup(page)
+	case "pgup", "ctrl+u":
+		m.scrollPopup(-page)
+	case "g", "home":
+		m.viewOffset = 0
+	case "G", "end":
+		m.scrollPopup(len(m.popupLines()))
+	}
+	return m, nil
+}
+
+func (m *model) scrollPopup(delta int) {
+	total := len(m.popupLines())
+	m.viewOffset = min(max(m.viewOffset+delta, 0), max(total-m.popupBodyRows(), 0))
+}
+
+// popupLines returns the config as display rows: highlighted, and with
+// lines too long for the popup wrapped, continuation rows indented, so no
+// text is hidden.
+func (m model) popupLines() []string {
+	text := strings.TrimRight(m.items[m.viewItem].Config, "\n")
+	if text == "" {
+		return []string{dimStyle.Render("(the config for this entry isn't available)")}
+	}
+	width := m.popupTextWidth()
+	var rows []string
+	for _, l := range strings.Split(text, "\n") {
+		hl := highlightTOML(l)
+		if width <= 0 || ansi.StringWidth(hl) <= width {
+			rows = append(rows, hl)
+			continue
+		}
+		parts := strings.Split(ansi.Wrap(hl, width-len(wrapIndent), " ,"), "\n")
+		rows = append(rows, parts[0])
+		for _, p := range parts[1:] {
+			rows = append(rows, wrapIndent+p)
 		}
 	}
-	var cmd tea.Cmd
-	m.list, cmd = m.list.Update(msg)
-	return m, cmd
+	return rows
+}
+
+// wrapIndent starts each continuation row of a wrapped config line.
+const wrapIndent = "    "
+
+// popupTextWidth is the width of the config text: the popup's inside minus
+// the scrollbar column and its gap. 0 means the screen size isn't known, so
+// lines aren't wrapped.
+func (m model) popupTextWidth() int {
+	w, _ := m.popupSize()
+	if w == 0 {
+		return 0
+	}
+	return max(w-4-2, len(wrapIndent)+1)
+}
+
+// Popup size, as a share of the screen. Very small screens get at least
+// the minimums, but never more than the screen.
+const (
+	popupWidthPct  = 50
+	popupHeightPct = 75
+	popupMinWidth  = 40
+	popupMinHeight = 10
+)
+
+// popupSize returns the popup's outer size, border included, or 0, 0 when
+// the screen size isn't known yet.
+func (m model) popupSize() (w, h int) {
+	if m.width <= 0 || m.height <= 0 {
+		return 0, 0
+	}
+	w = min(max(m.width*popupWidthPct/100, popupMinWidth), m.width)
+	h = min(max(m.height*popupHeightPct/100, popupMinHeight), m.height)
+	return w, h
+}
+
+// popupBodyRows is how many config lines fit: the popup's height minus the
+// border (2), the title and the blank line after it, and the blank line and
+// footer at the bottom (4).
+func (m model) popupBodyRows() int {
+	_, h := m.popupSize()
+	if h == 0 {
+		return max(len(m.popupLines()), 1)
+	}
+	return max(h-2-4, 1)
+}
+
+var popupStyle = lipgloss.NewStyle().
+	Border(lipgloss.RoundedBorder()).
+	BorderForeground(lipgloss.Color("6")).
+	Padding(0, 1)
+
+// scrollbar returns one character per body row: a track with a thumb whose
+// size and position show the visible part of total lines.
+func scrollbar(rows, total, offset int) []string {
+	thumb := max(rows*rows/total, 1)
+	pos := 0
+	if total > rows {
+		pos = offset * (rows - thumb) / (total - rows)
+	}
+	bar := make([]string, rows)
+	for i := range bar {
+		if i >= pos && i < pos+thumb {
+			bar[i] = searchStyle.Render("┃")
+		} else {
+			bar[i] = dimStyle.Render("│")
+		}
+	}
+	return bar
+}
+
+// popup renders the read-only config box: 50% of the screen wide and 75%
+// high, with the config scrolling inside it.
+func (m model) popup() string {
+	it := m.items[m.viewItem]
+	lines := m.popupLines()
+	rows := m.popupBodyRows()
+	start := min(m.viewOffset, max(len(lines)-rows, 0))
+	end := min(start+rows, len(lines))
+	scrollable := len(lines) > rows
+
+	w, _ := m.popupSize()
+	inner := w - 4 // border and padding
+	if w == 0 {
+		for _, l := range lines {
+			inner = max(inner, ansi.StringWidth(l))
+		}
+		inner = max(inner, 30)
+	}
+
+	// The body: the visible rows, padded to the full height, with a
+	// scrollbar on the right when the config doesn't fit. The scrollbar's
+	// column is kept free either way, so wrapping doesn't depend on it.
+	textWidth := m.popupTextWidth()
+	if textWidth == 0 {
+		textWidth = inner
+	}
+	var bar []string
+	if scrollable {
+		bar = scrollbar(rows, len(lines), start)
+	}
+	body := make([]string, rows)
+	for i := range body {
+		text := ""
+		if start+i < end {
+			text = lines[start+i]
+		}
+		body[i] = cell(text, textWidth)
+		if scrollable {
+			body[i] += " " + bar[i]
+		} else if w > 0 {
+			body[i] += "  "
+		}
+	}
+
+	keys := []string{keyStyle.Render("esc") + " " + dimStyle.Render("close")}
+	if scrollable {
+		keys = []string{
+			keyStyle.Render("j/k") + " " + dimStyle.Render("scroll"),
+			keyStyle.Render("g/G") + " " + dimStyle.Render("top/end"),
+			keys[0],
+		}
+	}
+	footer := strings.Join(keys, dimStyle.Render(" • "))
+	// The title, with the visible line range on the right when scrolling.
+	title := headerStyle.Render(it.Alias) + dimStyle.Render(" (read-only)")
+	if scrollable {
+		pos := fmt.Sprintf("%d–%d of %d", start+1, end, len(lines))
+		gap := inner - ansi.StringWidth(title) - ansi.StringWidth(pos)
+		title += strings.Repeat(" ", max(gap, 1)) + dimStyle.Render(pos)
+	}
+
+	all := append([]string{cell(title, inner), cell("", inner)}, body...)
+	all = append(all, cell("", inner), cell(footer, inner))
+	return popupStyle.Render(strings.Join(all, "\n"))
 }
 
 func (m model) View() tea.View {
-	v := tea.NewView(m.list.View())
+	v := tea.NewView(m.screen())
 	v.AltScreen = true
 	return v
+}
+
+// keyText returns the text a key types. Some terminals report Shift plus a
+// letter without its text, so a shifted printable key uses its shifted form.
+func keyText(msg tea.KeyPressMsg) string {
+	if msg.Text != "" {
+		return msg.Text
+	}
+	if msg.Mod&^tea.ModShift != 0 || !unicode.IsPrint(msg.Code) {
+		return ""
+	}
+	if msg.Mod&tea.ModShift == 0 {
+		return string(msg.Code)
+	}
+	if msg.ShiftedCode != 0 {
+		return string(msg.ShiftedCode)
+	}
+	return string(unicode.ToUpper(msg.Code))
+}
+
+// screen is the full screen: the main view, with the config popup drawn
+// over its centre when it is open.
+func (m model) screen() string {
+	base := m.render()
+	if !m.viewing {
+		return base
+	}
+	box := m.popup()
+	if m.width <= 0 || m.height <= 0 {
+		return base + "\n" + box
+	}
+	x := max((m.width-lipgloss.Width(box))/2, 0)
+	y := max((m.height-lipgloss.Height(box))/2, 0)
+	// The compositor draws each layer at its own position, lowest Z first.
+	comp := lipgloss.NewCompositor(
+		lipgloss.NewLayer(base),
+		lipgloss.NewLayer(box).X(x).Y(y).Z(1),
+	)
+	c := lipgloss.NewCanvas(m.width, m.height)
+	c.Compose(comp)
+	return c.Render()
+}
+
+func (m model) render() string {
+	lines := []string{
+		bannerStyle.Render(Banner),
+		"",
+		m.fit(m.searchBox()),
+		"",
+		m.table(),
+		m.fit(m.shortcuts()),
+	}
+	return strings.Join(lines, "\n")
+}
+
+// fit truncates a line to the terminal width, so it never wraps.
+func (m model) fit(s string) string {
+	if m.width <= 0 {
+		return s
+	}
+	return ansi.Truncate(s, m.width, "…")
+}
+
+func (m model) searchBox() string {
+	switch {
+	case m.searching:
+		return searchStyle.Render("Search: ") + m.query + "█"
+	case m.query != "":
+		return searchStyle.Render("Search: ") + m.query
+	default:
+		return dimStyle.Render("Search: press / to search name, family, database, tags, hosts or secret store")
+	}
+}
+
+// deleteWord removes the last word of s, and the spaces after it, like
+// Ctrl-W in a shell.
+func deleteWord(s string) string {
+	s = strings.TrimRightFunc(s, unicode.IsSpace)
+	i := strings.LastIndexFunc(s, unicode.IsSpace)
+	return s[:i+1]
+}
+
+// cell truncates s to width and pads it to exactly width.
+func cell(s string, width int) string {
+	s = ansi.Truncate(s, width, "…")
+	return s + strings.Repeat(" ", max(width-ansi.StringWidth(s), 0))
+}
+
+// columnWidths fits the columns to total, the terminal width. When the
+// table is wider than the screen, columns that fit keep their natural width,
+// narrow ones first, and wider ones share what is left. When it is narrower,
+// the spare width is shared equally, so the columns spread across the whole
+// screen. With total unknown (0), the natural widths are used.
+func columnWidths(natural []int, total int) []int {
+	widths := append([]int(nil), natural...)
+	if total <= 0 {
+		return widths
+	}
+	avail := total - markerWidth - columnGap*(len(natural)-1)
+	order := make([]int, len(natural))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool { return natural[order[a]] < natural[order[b]] })
+	remaining := avail
+	for k, idx := range order {
+		share := remaining / (len(order) - k)
+		widths[idx] = max(min(natural[idx], share), 1)
+		remaining -= widths[idx]
+	}
+	// Spread any spare width equally over the columns, so the table spans
+	// the screen; the last column takes the remainder of the division.
+	if remaining > 0 {
+		each := remaining / len(widths)
+		for i := range widths {
+			widths[i] += each
+		}
+		widths[len(widths)-1] += remaining - each*len(widths)
+	}
+	return widths
+}
+
+func (m model) table() string {
+	headers := []string{"NAME", "FAMILY", "DATABASE", "TAGS"}
+	rows := make([][]string, len(m.matches))
+	for i, idx := range m.matches {
+		it := m.items[idx]
+		db := it.Database
+		if db == "" {
+			db = "-"
+		}
+		rows[i] = []string{it.Alias, it.Family, db, strings.Join(it.Tags, ", ")}
+	}
+	natural := make([]int, len(headers))
+	for i, h := range headers {
+		natural[i] = len(h)
+	}
+	for _, r := range rows {
+		for i, c := range r {
+			natural[i] = max(natural[i], ansi.StringWidth(c))
+		}
+	}
+	widths := columnWidths(natural, m.width)
+	line := func(cells []string) string {
+		parts := make([]string, len(cells))
+		for i, c := range cells {
+			parts[i] = cell(c, widths[i])
+		}
+		return strings.Join(parts, strings.Repeat(" ", columnGap))
+	}
+	rowWidth := markerWidth + columnGap*(len(widths)-1)
+	for _, w := range widths {
+		rowWidth += w
+	}
+
+	var b strings.Builder
+	b.WriteString(headerStyle.Render("  "+line(headers)) + "\n")
+	b.WriteString(dimStyle.Render(strings.Repeat("─", rowWidth)) + "\n")
+	if len(rows) == 0 {
+		b.WriteString(dimStyle.Render(cell("  no matches", rowWidth)) + "\n")
+		return b.String()
+	}
+	start, end := 0, len(rows)
+	if n := m.visibleRows(); n > 0 && len(rows) > n {
+		start, end = m.offset, min(m.offset+n, len(rows))
+	}
+	for i := start; i < end; i++ {
+		if i == m.cursor {
+			// The whole row, tags included, is highlighted to the edge.
+			b.WriteString(selectedStyle.Render("> " + line(rows[i])))
+		} else {
+			b.WriteString("  " + line(rows[i]))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func (m model) shortcuts() string {
+	type sc struct{ key, desc string }
+	var list []sc
+	switch {
+	case m.searching:
+		list = []sc{{"type", "to filter"}, {"↑/↓", "move"}, {"enter", "done"}, {"esc", "clear search"}}
+	case m.query != "":
+		list = []sc{{"j", "down"}, {"k", "up"}, {"/", "search"}, {"y", "view config"}, {"enter", "select"}, {"esc", "clear search"}, {"q", "quit"}}
+	default:
+		list = []sc{{"j", "down"}, {"k", "up"}, {"/", "search"}, {"y", "view config"}, {"enter", "select"}, {"q", "quit"}}
+	}
+	parts := make([]string, len(list))
+	for i, s := range list {
+		parts[i] = keyStyle.Render(s.key) + " " + dimStyle.Render(s.desc)
+	}
+	return strings.Join(parts, dimStyle.Render(" • "))
 }
 
 // Pick shows the picker on tty and returns the chosen alias, or
