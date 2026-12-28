@@ -122,12 +122,8 @@ func (c *collector) importPaths(path string, md toml.MetaData, prim toml.Primiti
 			c.errorf(path, "imports.paths", "must be a list of non-empty file paths")
 			return nil
 		}
-		p := expandHome(s, c.home)
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(dir, p)
-		}
-		p = filepath.Clean(p)
-		if !strings.ContainsAny(p, "*?[") {
+		p, glob := importPath(s, dir, c.home)
+		if !glob {
 			files = append(files, p)
 			continue
 		}
@@ -149,6 +145,46 @@ func (c *collector) importPaths(path string, md toml.MetaData, prim toml.Primiti
 		files = append(files, found...)
 	}
 	return files
+}
+
+// importPath turns one import into a file path, or into a glob pattern when
+// the import itself has glob syntax (*, ? or [). Only the characters the
+// user wrote count: the folder of the importing file, and the home folder
+// for ~/, are taken literally, so a folder such as /configs/[team] doesn't
+// turn "prod.toml" into a pattern. In a pattern they are escaped.
+func importPath(s, dir, home string) (p string, glob bool) {
+	glob = strings.ContainsAny(s, "*?[")
+	base := func(b string) string {
+		if glob {
+			return escapeGlob(b)
+		}
+		return b
+	}
+	switch {
+	case s == "~":
+		p = home
+	case strings.HasPrefix(s, "~/"):
+		p = filepath.Join(base(home), s[2:])
+	case filepath.IsAbs(s):
+		p = s
+	default:
+		p = filepath.Join(base(dir), s)
+	}
+	return filepath.Clean(p), glob
+}
+
+// escapeGlob escapes the characters filepath.Match treats specially, so s
+// matches only itself. (dbx doesn't run on Windows, where filepath.Match
+// has no escapes.)
+func escapeGlob(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune(`*?[\`, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // canonical identifies a file regardless of how its path is spelled.

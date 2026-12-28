@@ -100,6 +100,58 @@ zeta = 1.5
 	}
 }
 
+// TestTables checks one decode gives the same views as EntryTOML and
+// StoreTOML, for any number of reads, and that the views stay redacted.
+func TestTables(t *testing.T) {
+	raw := []byte(`
+[secretStore.v]
+kind = "vault"
+mountPath = "secret"
+
+[db.a]
+family = "postgres"
+hosts = ["h"]
+password = "plain-secret"
+params = { password = "p2", sslmode = "disable" }
+
+[db.b]
+family = "postgres"
+hosts = ["h"]
+password = "v://x#p"
+`)
+	tables, err := ParseTables(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ { // a second read sees the same text
+		for _, alias := range []string{"a", "b"} {
+			got, err := tables.Entry(alias)
+			want, _ := EntryTOML(raw, alias)
+			if err != nil || got != want || got == "" {
+				t.Errorf("Entry(%q) = %q, %v; EntryTOML = %q", alias, got, err, want)
+			}
+		}
+		got, err := tables.Store("v")
+		want, _ := StoreTOML(raw, "v")
+		if err != nil || got != want || !strings.Contains(got, `kind = "vault"`) {
+			t.Errorf("Store = %q, %v; StoreTOML = %q", got, err, want)
+		}
+	}
+	a, _ := tables.Entry("a")
+	if strings.Contains(a, "plain-secret") || strings.Contains(a, "p2") || !strings.Contains(a, "[redacted]") {
+		t.Errorf("not redacted:\n%s", a)
+	}
+	if b, _ := tables.Entry("b"); !strings.Contains(b, `password = "v://x#p"`) {
+		t.Errorf("reference redacted:\n%s", b)
+	}
+	if _, err := tables.Entry("v"); err == nil {
+		t.Error("Entry found a store")
+	}
+	if _, err := ParseTables([]byte("x = [")); err == nil {
+		t.Error("bad TOML parsed")
+	}
+}
+
 func TestStoreTOML(t *testing.T) {
 	raw := []byte(`
 [secretStore.myVault]

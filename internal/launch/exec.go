@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -18,6 +19,7 @@ type Launcher struct {
 	LookPath func(string) (string, error)
 	Exec     func(path string, argv []string, env []string) error
 	Environ  func() []string
+	Getwd    func() (string, error) // nil means os.Getwd
 	Log      *logging.Logger
 }
 
@@ -43,6 +45,11 @@ func (l *Launcher) Launch(ctx context.Context, plan LaunchPlan) error {
 	cmd := plan.Backend.Command(plan.DB.Entry, creds, plan.Passthrough)
 	env := BuildEnv(l.Environ(), plan.Backend.OwnedPrefixes(), cmd.Env)
 	argv := Argv(cand, cmd)
+	if p, ok := plan.Backend.(backend.Preflighter); ok {
+		for _, w := range p.Preflight(plan.DB.Entry, cmd, plan.Passthrough, envLookup(env), l.workDir()) {
+			l.Log.Warn(w)
+		}
+	}
 	l.Log.WithField("path", path).WithField("argv0", argv[0]).Debug("exec")
 
 	l.Log.Close()
@@ -51,6 +58,28 @@ func (l *Launcher) Launch(ctx context.Context, plan LaunchPlan) error {
 		return exitcode.New(exitcode.ExecFailed, "can't run "+path, err)
 	}
 	return nil
+}
+
+// workDir is the directory the client will run in: dbx's own.
+func (l *Launcher) workDir() string {
+	getwd := l.Getwd
+	if getwd == nil {
+		getwd = os.Getwd
+	}
+	dir, _ := getwd()
+	return dir
+}
+
+// envLookup looks a name up in an environment list; the last entry wins.
+func envLookup(env []string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		for i := len(env) - 1; i >= 0; i-- {
+			if k, v, ok := strings.Cut(env[i], "="); ok && k == name {
+				return v, true
+			}
+		}
+		return "", false
+	}
 }
 
 // find returns the first candidate on PATH. A match in the current directory

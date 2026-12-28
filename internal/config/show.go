@@ -73,33 +73,62 @@ var (
 	storeKeyOrder = []string{"kind", "url", "mountPath", "kvVersion", "storeDir"}
 )
 
-// EntryTOML returns the [db.<alias>] table of a config file as TOML, for the
-// picker's config view. Passwords are redacted as in Redact. Comments aren't
-// kept, because the table is decoded and written out again; tables nested in
-// the entry, such as params, are written inline.
-func EntryTOML(raw []byte, alias string) (string, error) {
-	return tableTOML(raw, "db", alias, entryKeyOrder)
+// Tables is one config file, decoded once, for the picker's config views:
+// the picker shows every entry and store, and decoding the file again for
+// each of them would cost a full decode per entry. Passwords are redacted
+// as in Redact.
+type Tables struct {
+	tree map[string]any
 }
 
-// StoreTOML returns the [secretStore.<name>] table of a config file as TOML,
-// for the picker's config view, written the same way as EntryTOML.
-func StoreTOML(raw []byte, name string) (string, error) {
-	return tableTOML(raw, "secretStore", name, storeKeyOrder)
-}
-
-// tableTOML writes the [<section>.<name>] table, with the keys in order
-// first.
-func tableTOML(raw []byte, section, name string, order []string) (string, error) {
+// ParseTables decodes a config file for Entry and Store.
+func ParseTables(raw []byte) (*Tables, error) {
 	var tree map[string]any
 	if _, err := toml.Decode(string(raw), &tree); err != nil {
-		return "", errors.New("the config file doesn't parse")
+		return nil, errors.New("the config file doesn't parse")
 	}
-	tables, _ := tree[section].(map[string]any)
+	redactTree(tree)
+	return &Tables{tree: tree}, nil
+}
+
+// Entry returns the file's [db.<alias>] table as TOML. Comments aren't
+// kept, because the table is decoded and written out again; tables nested
+// in the entry, such as params, are written inline.
+func (t *Tables) Entry(alias string) (string, error) {
+	return t.table("db", alias, entryKeyOrder)
+}
+
+// Store returns the file's [secretStore.<name>] table as TOML, written the
+// same way as Entry.
+func (t *Tables) Store(name string) (string, error) {
+	return t.table("secretStore", name, storeKeyOrder)
+}
+
+// EntryTOML is ParseTables, then Entry: for one entry only.
+func EntryTOML(raw []byte, alias string) (string, error) {
+	t, err := ParseTables(raw)
+	if err != nil {
+		return "", err
+	}
+	return t.Entry(alias)
+}
+
+// StoreTOML is ParseTables, then Store: for one store only.
+func StoreTOML(raw []byte, name string) (string, error) {
+	t, err := ParseTables(raw)
+	if err != nil {
+		return "", err
+	}
+	return t.Store(name)
+}
+
+// table writes the [<section>.<name>] table, with the keys in order first.
+func (t *Tables) table(section, name string, order []string) (string, error) {
+	tables, _ := t.tree[section].(map[string]any)
 	entry, ok := tables[name].(map[string]any)
 	if !ok {
 		return "", errors.New("no such entry")
 	}
-	redactTree(entry)
 
 	keys := make([]string, 0, len(entry))
 	for _, k := range order {

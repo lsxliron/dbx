@@ -33,6 +33,15 @@ type Backend interface {
 	Command(e Entry, creds Creds, passthrough []string) Command
 }
 
+// Preflighter is a Backend that checks the client's own settings just before
+// dbx runs it, and warns about any that would replace what dbx passes.
+type Preflighter interface {
+	// Preflight returns warnings. cmd is what dbx will run: only the names
+	// in cmd.Env are read, never the values. env is the client's
+	// environment, and dir its working directory.
+	Preflight(e Entry, cmd Command, passthrough []string, env func(string) (string, bool), dir string) []string
+}
+
 // Entry is a decoded, family-specific database entry.
 type Entry interface {
 	Hosts() []HostPort      // for list, info, and the "connecting" line

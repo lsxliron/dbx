@@ -70,6 +70,13 @@ func (a *app) runConfigShow(*cobra.Command, []string) error {
 	if err != nil {
 		return exitcode.New(exitcode.NoConfig, "can't read "+path, err)
 	}
+	// The output is copied to the log file the config names, as for every
+	// other command. Only a config that loads without errors is trusted for
+	// that; otherwise the default log file is used, and the files are still
+	// shown.
+	if cfg, err := config.Load(path, backend.DecodeContext{Env: a.d.Env, Home: a.d.Home}); err == nil {
+		a.log.Configure(cfg.Log.Level, cfg.Log.File, a.verbose)
+	}
 	out := a.log.Stdout()
 	// The main file, then each imported file, each under a "# <path>"
 	// line. An import that can't be followed is reported after the files.

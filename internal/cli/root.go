@@ -248,27 +248,34 @@ func (a *app) runPicker(cmd *cobra.Command, _ []string) error {
 		return nil
 	}
 	// The config view shows each entry and store from the file it is
-	// defined in. A file that can't be read leaves the view empty.
-	raws := map[string][]byte{}
-	read := func(path string) []byte {
-		raw, ok := raws[path]
+	// defined in. Each file is read and decoded once. A file that can't be
+	// read or decoded leaves its views empty.
+	files := map[string]*config.Tables{}
+	tables := func(path string) *config.Tables {
+		t, ok := files[path]
 		if !ok {
-			raw, _ = os.ReadFile(path)
-			raws[path] = raw
+			if raw, err := os.ReadFile(path); err == nil {
+				t, _ = config.ParseTables(raw)
+			}
+			files[path] = t
 		}
-		return raw
+		return t
 	}
 	var items []picker.Item
 	for _, alias := range aliases(cfg) {
 		db := cfg.DBs[alias]
 		it := pickerItem(db)
-		it.Config, _ = config.EntryTOML(read(db.Source), alias)
+		if t := tables(db.Source); t != nil {
+			it.Config, _ = t.Entry(alias)
+		}
 		items = append(items, it)
 	}
 	var stores []picker.Store
 	for _, name := range slices.Sorted(maps.Keys(cfg.Stores)) {
 		st := picker.Store{Name: name, Kind: cfg.Stores[name].Kind()}
-		st.Config, _ = config.StoreTOML(read(cfg.StoreSources[name]), name)
+		if t := tables(cfg.StoreSources[name]); t != nil {
+			st.Config, _ = t.Store(name)
+		}
 		stores = append(stores, st)
 	}
 	tty, err := a.d.OpenTTY()
