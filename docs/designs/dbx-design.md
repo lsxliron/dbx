@@ -448,6 +448,7 @@ The picker (`dbx` with no arguments) runs before step 2. It returns an alias and
 | **IPv6** | `[::1]:5432` in config becomes `host='::1'` | `[::1]:9000` in config becomes `--host ::1` |
 | **Database** | `dbname='<database>'` in the connection string; omitted means the client default (the username) | `--database <database>`; omitted means the client default (`default`) |
 | **`params`** | added to the connection string as `key='value'`; values are strings or integers | `--key=value` for strings and integers; `true` becomes `--key`; `false` is dropped |
+| **`params` names (both families, config error)** | not empty, and no whitespace, `=` or NUL: a key such as `"host=evil sslmode"` would otherwise add a field to the connection string, and the problem names the key | same rule |
 | **Quoting** | every connection-string field, including `host`, `port`, and `dbname`, is written as `key='value'`, with `\` and `'` escaped, so a value can't add another field | not needed: each value is its own argv element |
 | **Reserved `params` keys (config error)** | `password`, `passfile`, `user`, `host`, `hostaddr`, `port`, `dbname`, `service` | `password`, `user`, `host`, `port`, `database`, `config-file`, `config`, `ask-password`, `connection` (`-` and `_` treated as the same) |
 | **How the arguments are built** | `psql -d '<connection string>' <passthrough…>` | `clickhouse-client --host H [--port P] [--database D] <params…> <passthrough…>` |
@@ -481,7 +482,7 @@ env:  <inherited, minus CLICKHOUSE_* and VAULT_*> + CLICKHOUSE_USER=readonly + C
 *   **Token (P5, token lookup without loops):**
     1. `VAULT_TOKEN`, trimmed, if set. Otherwise `cliconfig.DefaultTokenHelper()` from `github.com/hashicorp/vault/api/cliconfig`, which uses the `token_helper` configured in `VAULT_CONFIG_PATH` or `~/.vault`, or else `~/.vault-token`.
     2. The first source that yields a token wins. A rejected token does not fall back to the next source.
-    3. If the token came from the helper or the file, `VAULT_ADDR` is set, and it differs from the store's `url`, dbx refuses (exit 77). That token belongs to another server (P2).
+    3. If the token came from the helper or the file, `VAULT_ADDR` is set, and it differs from the store's `url`, dbx refuses (exit 77). That token belongs to another server (P2). If `VAULT_ADDR` is set but isn't an `http://` or `https://` URL with a host, dbx can't tell which server the token is for, and refuses too.
     4. No token means exit 77 with "run `vault login`".
 *   **KV version:** `kvVersion` if set. Otherwise `GET sys/internal/ui/mounts/<mountPath>` and its `options.version`. If that call is denied, exit 77 with a hint to set `kvVersion`.
 *   **Reading:** `client.KVv2(mount).Get(ctx, path)` or `client.KVv1(mount).Get(ctx, path)`, once per distinct path within a launch.
@@ -1143,6 +1144,7 @@ Each phase ends with `go build ./... && go test ./...` passing.
     *   **Errors** (all `ErrAuth`):
         *   `helper()` or `.Get()` returns an error: "can't read the Vault token helper".
         *   The source is `file` or `helper`, `VAULT_ADDR` is set, and its normalized form differs from `storeAddr`: "token from <source> belongs to VAULT_ADDR=<addr>, not <url>".
+        *   The source is `file` or `helper`, `VAULT_ADDR` is set, and `NormalizeAddr` rejects it: "invalid VAULT_ADDR; can't determine the saved Vault token's server". The value isn't printed.
         *   No token: "no Vault token; run `vault login`".
 
 #### 19. `store/vault/kv.go` (Create)

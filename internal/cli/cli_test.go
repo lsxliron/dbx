@@ -231,6 +231,30 @@ func TestConfigCheck(t *testing.T) {
 	}
 }
 
+// TestConfigCheckUsesLogSettings checks config check copies its output to
+// the [log] file the config names, like every other command, and to the
+// default file when the config has errors.
+func TestConfigCheckUsesLogSettings(t *testing.T) {
+	custom := filepath.Join(t.TempDir(), "custom.log")
+	h := newHarness(t, "[log]\nfile = \""+custom+"\"\n"+goodConfig)
+	h.expect(0, "config", "check")
+	if b, err := os.ReadFile(custom); err != nil || !strings.Contains(string(b), ": OK") {
+		t.Errorf("custom log = %q, %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "state", "dbx.log")); err == nil {
+		t.Error("output also went to the default log file")
+	}
+	// A config with errors can't be trusted for its log settings.
+	h = newHarness(t, "[log]\nfile = \""+custom+"2\"\n[db.x]\nfamily = \"nope\"\n")
+	h.expect(exitcode.Config, "config", "check")
+	if _, err := os.Stat(custom + "2"); err == nil {
+		t.Error("used the log file of a config with errors")
+	}
+	if b, err := os.ReadFile(filepath.Join(h.dir, "state", "dbx.log")); err != nil || !strings.Contains(string(b), "db.x.family") {
+		t.Errorf("default log = %q, %v", b, err)
+	}
+}
+
 func TestConnectPassthrough(t *testing.T) {
 	h := newHarness(t, goodConfig)
 	h.expect(0, "connect", "localdev", "--", "-c", "select 1")

@@ -93,7 +93,7 @@ func DecodeParams(where string, m map[string]any, rules ParamRules) (map[string]
 	for _, k := range sortedKeys(params) {
 		kw := where + "." + k
 		if k == "" || strings.ContainsAny(k, "= \t\r\n\v\f\x00") {
-			probs = append(probs, problem.Errorf(where, "parameter names must be non-empty and contain no whitespace, '=' or NUL"))
+			probs = append(probs, problem.Errorf(where, "parameter name %q must be non-empty and contain no whitespace, '=' or NUL", k))
 			continue
 		}
 		if reserved[norm(k)] {
