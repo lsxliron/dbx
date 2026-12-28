@@ -99,7 +99,7 @@ func (Vault) Decode(name string, raw toml.Primitive, md toml.MetaData, dc backen
 // aren't resolved.
 func NormalizeAddr(s string) (string, error) {
 	u, err := url.Parse(s)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", errors.New("must be an http:// or https:// URL with a host")
 	}
 	host, port := strings.ToLower(u.Hostname()), u.Port()
