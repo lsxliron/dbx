@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	_ "github.com/lsxliron/dbx/backend/all"
+	"github.com/lsxliron/dbx/internal/config"
 	"github.com/lsxliron/dbx/internal/exitcode"
 	"github.com/lsxliron/dbx/internal/launch"
 	"github.com/lsxliron/dbx/internal/picker"
@@ -384,6 +385,31 @@ func TestPickerItem(t *testing.T) {
 	if got := pickerItem(cfg.DBs["localdev"]); got.Stores != nil {
 		t.Errorf("plain credentials gave stores %v", got.Stores)
 	}
+}
+
+func TestConfigGenerate(t *testing.T) {
+	// No config file is needed, and none is read.
+	h := newHarness(t, "")
+	h.expect(0, "config", "generate")
+	if got := h.stdout.String(); got != string(config.Sample()) || h.stderr.Len() != 0 {
+		t.Errorf("stdout = %q, stderr = %q", got, h.stderr.String())
+	}
+	// A broken config doesn't stop it.
+	h = newHarness(t, "this isn't [ TOML")
+	h.expect(0, "config", "generate")
+	if h.stdout.String() != string(config.Sample()) {
+		t.Error("output differs with a broken config")
+	}
+	// The output, saved, is a config the other commands accept.
+	if err := os.WriteFile(filepath.Join(h.dir, "config.toml"), h.stdout.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.expect(0, "config", "check")
+	h.expect(0, "list")
+	if !strings.Contains(h.stdout.String(), "local\tpostgres\tlocalhost:5432") {
+		t.Errorf("list:\n%s", h.stdout.String())
+	}
+	h.expect(exitcode.Usage, "config", "generate", "extra")
 }
 
 func TestImportedFiles(t *testing.T) {

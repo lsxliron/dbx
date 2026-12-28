@@ -22,10 +22,10 @@ func noArgs(cmd *cobra.Command, args []string) error {
 func (a *app) configCmd() *cobra.Command {
 	cfg := &cobra.Command{
 		Use:   "config",
-		Short: "Show or check the config file",
+		Short: "Show, check or generate the config file",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return usageError(errors.New("missing subcommand: show or check"))
+			return usageError(errors.New("missing subcommand: show, check or generate"))
 		},
 	}
 	cfg.AddCommand(&cobra.Command{
@@ -43,6 +43,20 @@ use 'dbx config check' for that.`,
 		Short: "Validate the config file and list every problem",
 		Args:  noArgs,
 		RunE:  a.runConfigCheck,
+	})
+	cfg.AddCommand(&cobra.Command{
+		Use:   "generate",
+		Short: "Print a sample config file with every setting explained",
+		Long: `Print a sample config to stdout: one PostgreSQL database on localhost:5432,
+and every other setting commented out, with an example value and a comment
+saying what it does. No config file is read. To start a config:
+
+  dbx config generate > ~/.config/dbx/config.toml`,
+		Args: noArgs,
+		RunE: func(*cobra.Command, []string) error {
+			_, err := a.log.Stdout().Write(config.Sample())
+			return err
+		},
 	})
 	return cfg
 }
