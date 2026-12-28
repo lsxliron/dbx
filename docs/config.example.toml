@@ -6,7 +6,15 @@
 #
 # Run `dbx config check` after editing it.
 
-# Optional. dbx's own messages and log file.
+# Optional. More config files to read, so entries can be split across files
+# (for example one per environment). Paths are relative to this file's
+# directory; ~/ and globs work. Imported files may hold [db.*],
+# [secretStore.*] and [imports] tables; each alias and store name may be
+# defined only once across all files.
+# [imports]
+# paths = ["dev.toml", "prod.toml", "conf.d/*.toml"]
+
+# Optional. dbx's own messages and log file. Main file only.
 [log]
 # One of "debug", "info", "warn", "error". Default "info".
 level = "info"
@@ -14,7 +22,8 @@ level = "info"
 # Default: $XDG_STATE_HOME/dbx.log, else ~/.local/state/dbx.log.
 # file = "~/.local/state/dbx.log"
 
-# Optional. Only used inside a Rex terminal (when REX_SERVER is set).
+# Optional. Only used inside a Rex terminal (when REX_SERVER is set). Main
+# file only.
 [rex]
 # Open each connection in a new Rex block. Default false.
 openInNewBlock = false

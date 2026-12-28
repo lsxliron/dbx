@@ -34,7 +34,7 @@ is contacted.`,
 			if err != nil {
 				return err
 			}
-			ui.RenderInfo(a.log.Stdout(), a.isTTY(a.d.Stdout), db, cfg.Path)
+			ui.RenderInfo(a.log.Stdout(), a.isTTY(a.d.Stdout), db, db.Source)
 			return nil
 		},
 	}

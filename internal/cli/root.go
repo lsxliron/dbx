@@ -172,7 +172,15 @@ func (a *app) loadConfig() (*config.Config, error) {
 	}
 	a.log.Configure(cfg.Log.Level, cfg.Log.File, a.verbose)
 	for _, w := range cfg.Warnings {
-		a.log.Warn(fmt.Sprintf("%s: %s: %s", cfg.Path, w.Where, w.Msg))
+		file := cfg.Path
+		if w.File != "" {
+			file = w.File
+		}
+		if w.Where == "" {
+			a.log.Warn(fmt.Sprintf("%s: %s", file, w.Msg))
+		} else {
+			a.log.Warn(fmt.Sprintf("%s: %s: %s", file, w.Where, w.Msg))
+		}
 	}
 	return cfg, nil
 }
@@ -237,10 +245,18 @@ func (a *app) runPicker(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintf(a.log.Stderr(), "dbx: no connections configured in %s\n", cfg.Path)
 		return nil
 	}
-	raw, _ := os.ReadFile(cfg.Path) // for the config view; a failure leaves it empty
+	// The config view shows each entry from the file it is defined in. A
+	// file that can't be read leaves the view empty.
+	raws := map[string][]byte{}
 	var items []picker.Item
 	for _, alias := range aliases(cfg) {
-		it := pickerItem(cfg.DBs[alias])
+		db := cfg.DBs[alias]
+		raw, ok := raws[db.Source]
+		if !ok {
+			raw, _ = os.ReadFile(db.Source)
+			raws[db.Source] = raw
+		}
+		it := pickerItem(db)
 		it.Config, _ = config.EntryTOML(raw, alias)
 		items = append(items, it)
 	}

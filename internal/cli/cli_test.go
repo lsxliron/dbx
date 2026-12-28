@@ -372,3 +372,83 @@ func TestPickerItem(t *testing.T) {
 		t.Errorf("plain credentials gave stores %v", got.Stores)
 	}
 }
+
+func TestImportedFiles(t *testing.T) {
+	h := newHarness(t, `
+[imports]
+paths = ["prod.toml"]
+
+[secretStore.myVault]
+kind = "vault"
+url = "http://127.0.0.1:1"
+mountPath = "secret"
+
+[db.localdev]
+family = "postgres"
+hosts = ["localhost:5432"]
+`)
+	prod := filepath.Join(h.dir, "prod.toml")
+	if err := os.WriteFile(prod, []byte(`# production databases
+[db.proddb]
+family = "postgres"
+hosts = ["prod.internal:5432"]
+username = "myVault://db/prod#username"
+password = "myVault://db/prod#password"
+tags = ["prod"]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(h.dir, "config.toml")
+
+	// list and info see the imported entry; info names its file.
+	h.expect(0, "list")
+	if !strings.Contains(h.stdout.String(), "proddb") || !strings.Contains(h.stdout.String(), "localdev") {
+		t.Errorf("list:\n%s", h.stdout.String())
+	}
+	h.expect(0, "info", "proddb")
+	if !strings.Contains(h.stdout.String(), "config\t"+prod) {
+		t.Errorf("info proddb doesn't name its file:\n%s", h.stdout.String())
+	}
+	h.expect(0, "info", "localdev")
+	if !strings.Contains(h.stdout.String(), "config\t"+main) {
+		t.Errorf("info localdev doesn't name the main file:\n%s", h.stdout.String())
+	}
+
+	// config show prints both files, each under its path.
+	h.expect(0, "config", "show")
+	out := h.stdout.String()
+	iMain, iProd := strings.Index(out, "# "+main+"\n"), strings.Index(out, "# "+prod+"\n")
+	if iMain != 0 || iProd < 0 || !strings.Contains(out[iProd:], "proddb") || !strings.Contains(out[:iProd], "localdev") {
+		t.Errorf("config show:\n%s", out)
+	}
+
+	// config check reports a problem in the imported file by its path.
+	h.expect(0, "config", "check")
+	if err := os.WriteFile(prod, []byte("[db.proddb]\nfamily = \"postgres\"\nhosts = [\"h:1\"]\npasword = \"x\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.expect(exitcode.Config, "config", "check")
+	if !strings.Contains(h.stdout.String(), "dbx: "+prod+": db.proddb.pasword: unknown key") {
+		t.Errorf("config check:\n%s", h.stdout.String())
+	}
+	// Other commands print it the same way.
+	h.expect(exitcode.Config, "list")
+	if !strings.Contains(h.stderr.String(), "dbx: "+prod+": db.proddb.pasword") {
+		t.Errorf("list stderr:\n%s", h.stderr.String())
+	}
+}
+
+func TestPickerConfigFromImportedFile(t *testing.T) {
+	h := newHarness(t, "[imports]\npaths = [\"more.toml\"]\n[db.a]\nfamily = \"postgres\"\nhosts = [\"a:1\"]\n")
+	if err := os.WriteFile(filepath.Join(h.dir, "more.toml"), []byte("[db.b]\nfamily = \"postgres\"\nhosts = [\"b:1\"]\ntags = [\"x\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.tty = true
+	h.expect(exitcode.Cancelled)
+	if len(h.items) != 2 {
+		t.Fatalf("items = %+v", h.items)
+	}
+	if !strings.HasPrefix(h.items[0].Config, "[db.a]\n") || !strings.HasPrefix(h.items[1].Config, "[db.b]\n") || !strings.Contains(h.items[1].Config, `tags = ["x"]`) {
+		t.Errorf("configs = %q, %q", h.items[0].Config, h.items[1].Config)
+	}
+}

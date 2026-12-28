@@ -8,7 +8,8 @@ import (
 
 // Config is a loaded, validated config file.
 type Config struct {
-	Path     string
+	Path     string   // the main config file
+	Files    []string // Path, then every imported file, in the order read
 	Log      LogConfig
 	Rex      RexConfig
 	Stores   map[string]store.Instance
@@ -40,6 +41,7 @@ type DB struct {
 	Password Credential
 	Entry    backend.Entry
 	Backend  backend.Backend
+	Source   string // the config file the entry is defined in
 }
 
 // Credential is a username or password as configured. Plain is set for a
@@ -71,11 +73,12 @@ func defaults() *Config {
 
 // Core keys, spelled exactly.
 var (
-	topKeys   = []string{"log", "rex", "secretStore", "db"}
-	logKeys   = []string{"level", "file"}
-	rexKeys   = []string{"openInNewBlock", "placement", "ratio", "focus", "labelWithAlias"}
-	storeKeys = []string{"kind"}
-	dbKeys    = []string{"family", "tags", "username", "password"}
+	topKeys    = []string{"imports", "log", "rex", "secretStore", "db"}
+	importKeys = []string{"paths"}
+	logKeys    = []string{"level", "file"}
+	rexKeys    = []string{"openInNewBlock", "placement", "ratio", "focus", "labelWithAlias"}
+	storeKeys  = []string{"kind"}
+	dbKeys     = []string{"family", "tags", "username", "password"}
 )
 
 var (

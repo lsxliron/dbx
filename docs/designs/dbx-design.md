@@ -72,7 +72,7 @@ dbx is not justified for someone with one or two databases. A shell alias is che
 
 ### Config and diagnostics
 
-*   **One TOML config file.** It's found through `--config`, then `$DBX_CONFIG_HOME`, `$XDG_CONFIG_HOME/dbx`, and `~/.config/dbx`.
+*   **One TOML config file, which can import others.** It's found through `--config`, then `$DBX_CONFIG_HOME`, `$XDG_CONFIG_HOME/dbx`, and `~/.config/dbx`. Its `[imports]` table lists more files to read, so entries can be split by environment or team (`dev.toml`, `prod.toml`). All the files are loaded and validated together.
 *   **Strict validation at load.** Any error rejects the whole file for every command except `dbx config show` (author decision). Errors name the entry and key and suggest the nearest valid key. A typo is reported, not ignored.
 *   **Logging.** Everything dbx prints to stdout or stderr is also written to a log file (`$XDG_STATE_HOME/dbx.log`, else `~/.local/state/dbx.log`). The level is set in the config, `info` by default, and applies to both. `--verbose` switches to `debug`. At `info`, dbx prints a "connecting" line before it reads secrets, so a slow Vault or a pinentry prompt doesn't look like a hang.
 *   **Documented exit codes for failures before the client starts.** Once the client is running, the exit status is the client's own.
@@ -94,7 +94,7 @@ dbx is not justified for someone with one or two databases. A shell alias is che
 *   **Dynamic or expiring Vault credentials** (Vault's database secrets engine). The store interface leaves room for them later.
 *   **More than one Vault server.** All Vault stores share one token and one address.
 *   **Old ClickHouse clients** that don't read `CLICKHOUSE_PASSWORD`. dbx doesn't check the client version.
-*   **Team-shared or layered config files.**
+*   **Layered config files.** Imports only add files: an alias or store defined twice is an error, and nothing overrides anything.
 *   **Translating `params`** into a common vocabulary. Each family's `params` use that client's own option names.
 *   **dbx trying hosts itself** for a client that accepts only one host.
 *   **A built-in SQL client, SSH tunnels, Windows support, and runtime plugins.**
@@ -227,7 +227,8 @@ What each package does:
 *   **`internal/cli`:** the cobra command tree: `dbx` (picker), `connect`, `list`, `info`, `config show`, `config check`. Global flags: `--config`, `--verbose`. Every command except `config show`, `help`, and `completion` loads the config through `internal/config` first. Alias completion offers nothing when the config is invalid.
 *   **`internal/config`:**
     *   finds the config file;
-    *   decodes it in two passes;
+    *   reads the files it imports (`imports.go`), recursively, each once, rejecting cycles;
+    *   decodes each file in two passes;
     *   checks exact key spelling and case;
     *   asks each backend and store to decode its own fields;
     *   parses references;
@@ -313,11 +314,14 @@ Paths are built by hand; dbx never uses `os.UserConfigDir`. Every "not found" er
 Schema:
 
 ```toml
-[log]                         # optional
+[imports]                     # optional; any file
+paths = ["dev.toml", "conf.d/*.toml", "~/team/prod.toml"]   # relative to this file's directory; globs allowed
+
+[log]                         # optional; main file only
 level = "info"                # "debug" | "info" | "warn" | "error"; default "info"
 file = "~/.local/state/dbx.log"   # optional; leading ~ expanded; relative path is an error; default $XDG_STATE_HOME/dbx.log, else ~/.local/state/dbx.log
 
-[rex]                         # optional
+[rex]                         # optional; main file only
 openInNewBlock = false        # default false
 placement = "right"           # "right" | "below" | "window"; default "right"
 ratio = 0.5                   # 0 < ratio < 1; default 0.5
@@ -343,6 +347,15 @@ hosts = ["localhost:5432"]    # required, at least one; "host", "host:port", "[i
 database = "app"              # optional
 params = { sslmode = "require", connect_timeout = 5 }   # optional; values: string or integer (ClickHouse also allows booleans)
 ```
+
+Imports. `[imports] paths` lists more config files to read, so the entries can be split across files, for example `dev.toml` and `prod.toml`:
+
+*   A relative path is relative to the directory of the file that imports it; `~/` is the home directory; a path with `*`, `?` or `[` is a glob, whose matches are read in name order. A glob skips directories and the file it is written in, so `*.toml` beside `config.toml` doesn't import `config.toml`; a glob that reaches back to a file further up the import chain is still a cycle.
+*   Imported files may import others. Files are read depth first, each once, however many times it is imported; a file that imports itself, directly or through others, is an error (`import cycle: a.toml -> b.toml -> a.toml`).
+*   An imported file holds `[db.<alias>]`, `[secretStore.<name>]` and `[imports]` tables. `[log]` and `[rex]` are read only from the main file; in an imported file they are an error.
+*   Aliases and store names are shared by all the files: an entry can refer to a store defined in another file. Defining the same alias or store name in two files is an error that names both files; there is no overriding.
+*   A path that can't be read is an error. A glob that matches nothing is a warning, so an empty `conf.d/` is allowed.
+*   Every command reads all the files, and validation covers them together: an error in any file rejects the whole config. Each problem names the file it is in.
 
 Example config, used by the CUJs and worked examples in this document (the same as the RFC's):
 
@@ -542,12 +555,13 @@ env:  <inherited, minus CLICKHOUSE_* and VAULT_*> + CLICKHOUSE_USER=readonly + C
         *   **Order:** entries sorted by alias.
         *   **Errors:** go to stderr, with nothing on stdout and the usual exit code.
         *   **Stability:** `schemaVersion` 0 and `"unstable": true` mean callers must not rely on the shape. The help text and README say the same. Finalizing the schema (P8) moves it to `schemaVersion` 1.
-*   **`info <alias>`:** family, hosts, database, tags, params, the `username` and `password` references with each store's name and kind, the store's address or directory, and the config file path. No secret store is contacted.
+*   **`info <alias>`:** family, hosts, database, tags, params, the `username` and `password` references with each store's name and kind, the store's address or directory, and the path of the config file the entry is defined in (an imported file, when it comes from one). No secret store is contacted.
 *   **`--dry-run`:** the candidate binaries (dry-run doesn't search PATH), `argv`, and each environment variable dbx would set. Secret variables appear as their reference, for example `PGPASSWORD=<myVault://db/mydb1#password>`. Variables that would be removed are listed by name.
 *   **`config show`:**
+    *   **Imports:** the main file first, then each imported file in the order read, each under a `# <path>` line and redacted the same way. An import that can't be followed is reported after the files, as `dbx: <path>: imports.paths: <problem>`; the files aren't otherwise validated.
     *   **File parses as TOML:** the path, then the contents. Every key named `password`, at any depth and in any form (dotted keys, quoted keys, inline tables, `params.password`), is shown as `[redacted]` unless its value has the shape of a reference, `<store>://...`. This check is only on shape; `config check` validates references fully. The contents are re-encoded from the parsed file, so comments and key order aren't kept.
     *   **File doesn't parse:** the path and the syntax error's line and column only, without the contents, because a file that doesn't parse can't be redacted reliably.
-*   **`config check`:** every error and warning, one per line, in the form `dbx: <path>: db.mydb1.password: <problem>`.
+*   **`config check`:** every error and warning across the main file and its imports, one per line, in the form `dbx: <path>: db.mydb1.password: <problem>`, where `<path>` is the file the problem is in.
     *   No errors: exit 0, with or without warnings.
     *   Any error: exit 78.
 

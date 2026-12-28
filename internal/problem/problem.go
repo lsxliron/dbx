@@ -18,6 +18,7 @@ type Problem struct {
 	Severity Severity
 	Where    string // dotted path, such as "db.mydb1.password"
 	Msg      string
+	File     string // the config file it is in; "" means the main file
 }
 
 // Errorf builds an error-severity problem.
@@ -31,8 +32,12 @@ func Warnf(where, format string, args ...any) Problem {
 }
 
 // String formats the problem as "<path>: <where>: <msg>", with "warning: "
-// before the message for warnings.
+// before the message for warnings. path is the main config file; a problem
+// in an imported file names that file instead.
 func (p Problem) String(path string) string {
+	if p.File != "" {
+		path = p.File
+	}
 	msg := p.Msg
 	if p.Severity == Warning {
 		msg = "warning: " + msg
