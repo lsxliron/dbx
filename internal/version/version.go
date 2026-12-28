@@ -19,7 +19,7 @@ func String() string {
 
 // pseudo matches a Go pseudo-version, which the toolchain makes for an
 // untagged commit: v0.0.0-20261228181201-942bcd2aecc8.
-var pseudo = regexp.MustCompile(`-(\d+\.)?\d{14}-[0-9a-f]{12}(\+dirty)?$`)
+var pseudo = regexp.MustCompile(`[-.](\d+\.)?\d{14}-[0-9a-f]{12}(\+dirty)?$`)
 
 func fromBuildInfo(bi *debug.BuildInfo) string {
 	if bi == nil {
