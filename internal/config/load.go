@@ -18,14 +18,15 @@ import (
 )
 
 type rawConfig struct {
+	Imports     toml.Primitive            `toml:"imports"`
 	Log         toml.Primitive            `toml:"log"`
 	Rex         toml.Primitive            `toml:"rex"`
 	SecretStore map[string]toml.Primitive `toml:"secretStore"`
 	DB          map[string]toml.Primitive `toml:"db"`
 }
 
-// Load reads and validates the config file at path. Every problem is
-// collected. Any error-severity problem gives an *exitcode.Error with code
+// Load reads and validates the config file at path, and every file it
+// imports. Every problem is collected. Any error-severity problem gives an *exitcode.Error with code
 // exitcode.Config wrapping a *ProblemsError; otherwise the Config carries the
 // warnings.
 func Load(path string, dc backend.DecodeContext) (*Config, error) {
@@ -44,41 +45,84 @@ func unwrapPathError(err error) error {
 	return err
 }
 
-// Parse validates config text. path is used only in messages.
+// Parse validates config text, the contents of the file at path, and reads
+// and validates the files it imports. Store names and aliases are shared by
+// all the files; [log] and [rex] are read only from the main file.
 func Parse(path string, data []byte, dc backend.DecodeContext) (*Config, error) {
-	var raw rawConfig
-	md, err := toml.Decode(string(data), &raw)
-	if err != nil {
-		return nil, fail(path, []problem.Problem{parseProblem(err)})
+	c := newCollector(dc.Home)
+	c.root(path, data)
+	if hasErrors(c.probs) {
+		return nil, fail(path, c.probs)
 	}
 
 	cfg := defaults()
 	cfg.Path = path
-	l := &loader{cfg: cfg, md: md, dc: dc}
+	l := &loader{cfg: cfg, dc: dc, probs: c.probs}
+	var main *source
+	for _, src := range c.sources {
+		cfg.Files = append(cfg.Files, src.path)
+		if src.main {
+			main = src
+		}
+	}
 
 	// The library ignores "db = 5" when decoding into a map, so check the
 	// shape of the top-level keys here.
-	for _, k := range topKeys {
-		if t := md.Type(k); t != "" && t != "Hash" {
-			l.add(problem.Errorf(k, "must be a table"))
+	for _, src := range c.sources {
+		l.at(src)
+		for _, k := range topKeys {
+			if k == "imports" {
+				continue // checked by the collector
+			}
+			if t := src.md.Type(k); t != "" && t != "Hash" {
+				l.add(problem.Errorf(k, "must be a table"))
+			}
+		}
+		if !src.main {
+			for _, k := range []string{"log", "rex"} {
+				if src.md.IsDefined(k) {
+					l.add(problem.Errorf(k, "is read only from the main config file, %s; move it there", path))
+				}
+			}
 		}
 	}
 	if hasErrors(l.probs) {
 		return nil, fail(path, l.probs)
 	}
 
-	// 1–2. Names, family and kind.
-	storeNames := sortedNames(raw.SecretStore)
-	aliases := sortedNames(raw.DB)
+	// 1–2. Names, family and kind. Each name is defined in one file.
+	storeSrc := map[string]*source{}
+	dbSrc := map[string]*source{}
+	for _, src := range c.sources {
+		l.at(src)
+		for _, name := range sortedNames(src.raw.SecretStore) {
+			if first, ok := storeSrc[name]; ok {
+				l.add(problem.Errorf("secretStore."+name, "%s", duplicate("secret store", first.path)))
+				continue
+			}
+			storeSrc[name] = src
+		}
+		for _, alias := range sortedNames(src.raw.DB) {
+			if first, ok := dbSrc[alias]; ok {
+				l.add(problem.Errorf("db."+alias, "%s", duplicate("alias", first.path)))
+				continue
+			}
+			dbSrc[alias] = src
+		}
+	}
+	storeNames := sortedKeys(storeSrc)
+	aliases := sortedKeys(dbSrc)
 	kinds := map[string]store.Store{}
 	families := map[string]backend.Backend{}
 	for _, name := range storeNames {
+		src := storeSrc[name]
+		l.at(src)
 		where := "secretStore." + name
 		if !ref.ValidName(name) {
 			l.add(problem.Errorf(where, "store names may contain only letters, digits, '_' and '-'"))
 			continue
 		}
-		l.identify(where, raw.SecretStore[name], "kind", store.Names(), func(k string) bool {
+		l.identify(where, src.raw.SecretStore[name], "kind", store.Names(), func(k string) bool {
 			st, ok := store.Lookup(k)
 			if ok {
 				kinds[name] = st
@@ -87,12 +131,14 @@ func Parse(path string, data []byte, dc backend.DecodeContext) (*Config, error) 
 		})
 	}
 	for _, alias := range aliases {
+		src := dbSrc[alias]
+		l.at(src)
 		where := "db." + alias
 		if !ref.ValidName(alias) {
 			l.add(problem.Errorf(where, "aliases may contain only letters, digits, '_' and '-'"))
 			continue
 		}
-		l.identify(where, raw.DB[alias], "family", backend.Names(), func(f string) bool {
+		l.identify(where, src.raw.DB[alias], "family", backend.Names(), func(f string) bool {
 			b, ok := backend.Lookup(f)
 			if ok {
 				families[alias] = b
@@ -101,39 +147,47 @@ func Parse(path string, data []byte, dc backend.DecodeContext) (*Config, error) 
 		})
 	}
 
-	// 3. Key spelling.
-	l.addAll(checkKeys(md, func(table []string) ([]string, bool) {
-		switch len(table) {
-		case 0:
-			return topKeys, true
-		case 1:
-			switch table[0] {
-			case "log":
-				return logKeys, true
-			case "rex":
-				return rexKeys, true
-			}
-			return nil, false // secretStore.<name> and db.<alias>: names, checked above
-		case 2:
-			switch table[0] {
-			// With an unknown family or kind the valid keys aren't known;
-			// the unknown value is already reported.
-			case "secretStore":
-				if st, ok := kinds[table[1]]; ok {
-					return append(append([]string(nil), storeKeys...), st.Keys()...), true
+	// 3. Key spelling, file by file.
+	for _, src := range c.sources {
+		l.at(src)
+		l.addAll(checkKeys(src.md, func(table []string) ([]string, bool) {
+			switch len(table) {
+			case 0:
+				return topKeys, true
+			case 1:
+				switch table[0] {
+				case "imports":
+					return importKeys, true
+				case "log":
+					return logKeys, true
+				case "rex":
+					return rexKeys, true
 				}
-			case "db":
-				if b, ok := families[table[1]]; ok {
-					return append(append([]string(nil), dbKeys...), b.Keys()...), true
+				return nil, false // secretStore.<name> and db.<alias>: names, checked above
+			case 2:
+				switch table[0] {
+				// With an unknown family or kind the valid keys aren't
+				// known; the unknown value is already reported. A table
+				// that duplicates one in another file is already reported
+				// too.
+				case "secretStore":
+					if st, ok := kinds[table[1]]; ok && storeSrc[table[1]] == src {
+						return append(append([]string(nil), storeKeys...), st.Keys()...), true
+					}
+				case "db":
+					if b, ok := families[table[1]]; ok && dbSrc[table[1]] == src {
+						return append(append([]string(nil), dbKeys...), b.Keys()...), true
+					}
 				}
 			}
-		}
-		return nil, false // params.* and anything deeper
-	}))
+			return nil, false // params.* and anything deeper
+		}))
+	}
 
-	// 4. Top-level tables.
-	l.decodeLog(raw.Log)
-	l.decodeRex(raw.Rex)
+	// 4. Top-level tables, from the main file.
+	l.at(main)
+	l.decodeLog(main.raw.Log)
+	l.decodeRex(main.raw.Rex)
 
 	// 5. Stores.
 	for _, name := range storeNames {
@@ -141,7 +195,9 @@ func Parse(path string, data []byte, dc backend.DecodeContext) (*Config, error) 
 		if !ok {
 			continue
 		}
-		in, probs := st.Decode(name, raw.SecretStore[name], md, dc)
+		src := storeSrc[name]
+		l.at(src)
+		in, probs := st.Decode(name, src.raw.SecretStore[name], src.md, dc)
 		l.addAll(probs)
 		if in != nil && !hasErrors(probs) {
 			cfg.Stores[name] = in
@@ -149,7 +205,7 @@ func Parse(path string, data []byte, dc backend.DecodeContext) (*Config, error) 
 	}
 
 	// 6. One Vault address (one token is shared by every Vault store).
-	l.checkSharedAddress(storeNames)
+	l.checkSharedAddress(storeNames, storeSrc)
 
 	// 7–8. Entries and their credentials.
 	for _, alias := range aliases {
@@ -157,7 +213,9 @@ func Parse(path string, data []byte, dc backend.DecodeContext) (*Config, error) 
 		if !ok {
 			continue
 		}
-		l.decodeDB(alias, raw.DB[alias], b, storeNames)
+		src := dbSrc[alias]
+		l.at(src)
+		l.decodeDB(alias, src.raw.DB[alias], b, storeNames)
 	}
 
 	if hasErrors(l.probs) {
@@ -183,13 +241,27 @@ func parseProblem(err error) problem.Problem {
 
 type loader struct {
 	cfg   *Config
-	md    toml.MetaData
+	md    toml.MetaData // of the file being read
+	file  string        // the file being read, for problems
 	dc    backend.DecodeContext
 	probs []problem.Problem
 }
 
-func (l *loader) add(p problem.Problem)       { l.probs = append(l.probs, p) }
-func (l *loader) addAll(ps []problem.Problem) { l.probs = append(l.probs, ps...) }
+// at switches the loader to src: its metadata, and its path for problems.
+func (l *loader) at(src *source) { l.md, l.file = src.md, src.path }
+
+func (l *loader) add(p problem.Problem) {
+	if p.File == "" {
+		p.File = l.file
+	}
+	l.probs = append(l.probs, p)
+}
+
+func (l *loader) addAll(ps []problem.Problem) {
+	for _, p := range ps {
+		l.add(p)
+	}
+}
 
 // identify reads the plugin-selecting key (family or kind) of a table.
 func (l *loader) identify(where string, raw toml.Primitive, key string, registered []string, lookup func(string) bool) bool {
@@ -299,7 +371,7 @@ func (l *loader) decodeRex(raw toml.Primitive) {
 	}
 }
 
-func (l *loader) checkSharedAddress(storeNames []string) {
+func (l *loader) checkSharedAddress(storeNames []string, storeSrc map[string]*source) {
 	firstName, firstAddr := "", ""
 	for _, name := range storeNames {
 		in, ok := l.cfg.Stores[name]
@@ -315,6 +387,7 @@ func (l *loader) checkSharedAddress(storeNames []string) {
 			continue
 		}
 		if sa.SharedAddress() != firstAddr {
+			l.at(storeSrc[name])
 			l.add(problem.Errorf("secretStore."+name,
 				"uses Vault address %s but secretStore.%s uses %s; dbx supports one Vault server, because one token is shared by every Vault store",
 				in.Location(), firstName, l.cfg.Stores[firstName].Location()))
@@ -328,7 +401,7 @@ func (l *loader) decodeDB(alias string, raw toml.Primitive, b backend.Backend, s
 	if err != nil {
 		return // reported by identify
 	}
-	db := DB{Alias: alias, Family: b.Name(), Backend: b}
+	db := DB{Alias: alias, Family: b.Name(), Backend: b, Source: l.file}
 	start := len(l.probs)
 
 	if v, ok := m["tags"]; ok {
@@ -396,6 +469,15 @@ func (l *loader) credential(where string, m map[string]any, key string, plainOK 
 		return Credential{}
 	}
 	return Credential{Set: true, Ref: r, Store: in}
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	names := make([]string, 0, len(m))
+	for n := range m {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func sortedNames(m map[string]toml.Primitive) []string {

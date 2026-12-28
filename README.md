@@ -51,6 +51,33 @@ params = { sslmode = "disable" }
 
 dbx checks key names exactly, including case, and suggests the nearest valid key for a typo. `dbx config check` lists every problem at once.
 
+### Imports
+
+Split the entries across files with `[imports]`. dbx reads every listed file, along with the main one, each time it runs:
+
+```toml
+# ~/.config/dbx/config.toml
+[imports]
+paths = ["dev.toml", "prod.toml", "conf.d/*.toml"]
+
+[secretStore.myVault]
+kind = "vault"
+mountPath = "secret"
+```
+
+```toml
+# ~/.config/dbx/prod.toml
+[db.orders]
+family = "postgres"
+hosts = ["orders.prod:5432"]
+password = "myVault://db/orders#password"   # a store from another file is fine
+```
+
+* Paths are relative to the file that lists them; `~/` and globs work, for example `~/.config/dbx/conf.d/*.toml`. A glob's matches are read in name order, and it never matches the file it is written in. Imported files can import others; an import cycle is an error.
+* Imported files hold `[db.*]`, `[secretStore.*]` and `[imports]`; `[log]` and `[rex]` belong in the main file.
+* Each alias and store name may be defined once across all files. A duplicate, a missing file or an import cycle is an error, and the message names the file. A glob that matches nothing is only a warning.
+* `dbx info <alias>` shows which file an entry is in, and `dbx config show` prints every file.
+
 ### References
 
 A `username` or `password` that contains `://` is a reference to a secret store:

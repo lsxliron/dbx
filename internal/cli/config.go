@@ -57,13 +57,29 @@ func (a *app) runConfigShow(*cobra.Command, []string) error {
 		return exitcode.New(exitcode.NoConfig, "can't read "+path, err)
 	}
 	out := a.log.Stdout()
-	fmt.Fprintf(out, "# %s\n", path)
-	redacted, line, col, err := config.Redact(raw)
-	if err != nil {
-		fmt.Fprintf(out, "dbx: %s: syntax error at line %d, column %d\n", path, line, col)
-		return nil
+	// The main file, then each imported file, each under a "# <path>"
+	// line. An import that can't be followed is reported after the files.
+	files, probs := config.Files(path, raw, a.d.Home)
+	for i, f := range files {
+		if i > 0 {
+			fmt.Fprintln(out)
+			if raw, err = os.ReadFile(f); err != nil {
+				continue // reported in probs
+			}
+		}
+		fmt.Fprintf(out, "# %s\n", f)
+		redacted, line, col, err := config.Redact(raw)
+		if err != nil {
+			fmt.Fprintf(out, "dbx: %s: syntax error at line %d, column %d\n", f, line, col)
+			continue
+		}
+		_, _ = out.Write(redacted)
 	}
-	_, _ = out.Write(redacted)
+	for _, p := range probs {
+		if p.Where != "" { // syntax errors are shown with their file above
+			fmt.Fprintln(out, "dbx: "+p.String(path))
+		}
+	}
 	return nil
 }
 
