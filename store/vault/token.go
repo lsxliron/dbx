@@ -45,7 +45,11 @@ func getToken(env func(string) (string, bool), helper func() (tokenhelper.TokenH
 		source = SourceFile
 	}
 	if addr, ok := env("VAULT_ADDR"); ok && addr != "" {
-		if norm, err := NormalizeAddr(addr); err == nil && norm != storeAddr {
+		norm, err := NormalizeAddr(addr)
+		if err != nil {
+			return "", "", store.Errorf(store.ErrAuth, "invalid VAULT_ADDR; can't determine the saved Vault token's server")
+		}
+		if norm != storeAddr {
 			return "", "", store.Errorf(store.ErrAuth,
 				"token from %s belongs to VAULT_ADDR=%s, not %s", sourceName(source), addr, storeAddr)
 		}
