@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"syscall"
 
@@ -236,14 +237,12 @@ func (a *app) runPicker(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintf(a.log.Stderr(), "dbx: no connections configured in %s\n", cfg.Path)
 		return nil
 	}
+	raw, _ := os.ReadFile(cfg.Path) // for the config view; a failure leaves it empty
 	var items []picker.Item
 	for _, alias := range aliases(cfg) {
-		db := cfg.DBs[alias]
-		first := ""
-		if hosts := db.Entry.Hosts(); len(hosts) > 0 {
-			first = hosts[0].String()
-		}
-		items = append(items, picker.Item{Alias: alias, Family: db.Family, FirstHost: first, Tags: db.Tags})
+		it := pickerItem(cfg.DBs[alias])
+		it.Config, _ = config.EntryTOML(raw, alias)
+		items = append(items, it)
 	}
 	tty, err := a.d.OpenTTY()
 	if err != nil {
@@ -258,4 +257,19 @@ func (a *app) runPicker(cmd *cobra.Command, _ []string) error {
 		return exitcode.New(exitcode.Internal, "picker failed", err)
 	}
 	return a.connect(cmd.Context(), cfg, alias, nil, connectOpts{})
+}
+
+// pickerItem describes an entry for the picker, including the names of the
+// secret stores its credentials come from.
+func pickerItem(db config.DB) picker.Item {
+	it := picker.Item{Alias: db.Alias, Family: db.Family, Database: db.Entry.Database(), Tags: db.Tags}
+	for _, h := range db.Entry.Hosts() {
+		it.Hosts = append(it.Hosts, h.String())
+	}
+	for _, c := range []config.Credential{db.Username, db.Password} {
+		if c.IsRef() && !slices.Contains(it.Stores, c.Store.Name()) {
+			it.Stores = append(it.Stores, c.Store.Name())
+		}
+	}
+	return it
 }

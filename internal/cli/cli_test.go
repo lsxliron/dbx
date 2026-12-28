@@ -55,6 +55,7 @@ type harness struct {
 	rexCalls int
 	rexErr   error
 	picked   string
+	items    []picker.Item
 }
 
 func newHarness(t *testing.T, cfg string) *harness {
@@ -94,6 +95,7 @@ func (h *harness) run(args ...string) int {
 		IsTTY:   func(any) bool { return h.tty },
 		OpenTTY: func() (*os.File, error) { return os.Open(os.DevNull) },
 		Pick: func(items []picker.Item, _ *os.File) (string, error) {
+			h.items = items
 			if h.picked == "" {
 				return "", picker.ErrCancelled
 			}
@@ -309,6 +311,10 @@ func TestPicker(t *testing.T) {
 	h = newHarness(t, goodConfig)
 	h.tty = true
 	h.expect(exitcode.Cancelled)
+	if len(h.items) != 2 || !strings.HasPrefix(h.items[1].Config, "[db.mydb1]\nfamily = \"postgres\"\n") ||
+		!strings.Contains(h.items[1].Config, `password = "myVault://db/mydb1#password"`) {
+		t.Errorf("picker items = %+v", h.items)
+	}
 	h.picked = "localdev"
 	h.expect(0)
 	if len(h.execArgv) == 0 || h.execArgv[0] != "psql" {
@@ -346,5 +352,23 @@ func TestCompletion(t *testing.T) {
 	h.expect(0, "__complete", "connect", "")
 	if strings.Contains(h.stdout.String(), "mydb1") || strings.Contains(h.stderr.String(), "dbx:") {
 		t.Errorf("completion with a broken config: %q / %q", h.stdout.String(), h.stderr.String())
+	}
+}
+
+func TestPickerItem(t *testing.T) {
+	h := newHarness(t, goodConfig)
+	a := &app{d: Deps{Env: func(k string) (string, bool) { v, ok := h.env[k]; return v, ok }, Home: h.dir,
+		Exists: func(p string) bool { _, err := os.Stat(p); return err == nil }}}
+	cfg, err := a.loadQuiet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := pickerItem(cfg.DBs["mydb1"])
+	want := picker.Item{Alias: "mydb1", Family: "postgres", Hosts: []string{"localhost:5432"}, Stores: []string{"myVault"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("pickerItem = %+v", got)
+	}
+	if got := pickerItem(cfg.DBs["localdev"]); got.Stores != nil {
+		t.Errorf("plain credentials gave stores %v", got.Stores)
 	}
 }
