@@ -221,6 +221,29 @@ func newLauncher(t *testing.T, found map[string]string, fx *fakeExec) (*Launcher
 	return l, logPath, &errb
 }
 
+// TestExecLogNamesOnlyTheBinary checks the debug line before exec names the
+// binary, not the arguments: the connection string and the passthrough
+// arguments (which can hold anything the user typed) stay out of the log.
+func TestExecLogNamesOnlyTheBinary(t *testing.T) {
+	fx := &fakeExec{}
+	l, logPath, _ := newLauncher(t, map[string]string{"psql": "/usr/bin/psql"}, fx)
+	l.Log.Configure("debug", "", false)
+	plan := Plan(loadDB(t, "mydb1"), []string{"-c", "select private_column"})
+	if err := l.Launch(context.Background(), plan); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(logPath)
+	text := string(b)
+	if !strings.Contains(text, "exec") || !strings.Contains(text, "argv0=psql") || !strings.Contains(text, "path=/usr/bin/psql") {
+		t.Errorf("no exec line naming the binary:\n%s", text)
+	}
+	for _, leaked := range []string{"private_column", "dbname=", "host='", "MARKER"} {
+		if strings.Contains(text, leaked) {
+			t.Errorf("log has %q:\n%s", leaked, text)
+		}
+	}
+}
+
 func TestLaunchPostgres(t *testing.T) {
 	fx := &fakeExec{}
 	l, logPath, errb := newLauncher(t, map[string]string{"psql": "/usr/bin/psql"}, fx)

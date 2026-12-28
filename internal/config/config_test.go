@@ -162,6 +162,10 @@ labelWithAlias = false
 	mustFail(t, "[rex]\nplacement = \"left\"", nil, "rex.placement: must be one of right, below, window")
 	mustFail(t, "[rex]\nratio = 1.0", nil, "rex.ratio")
 	mustFail(t, "[rex]\nratio = 0", nil, "rex.ratio")
+	// TOML has nan and inf; neither is between 0 and 1.
+	for _, v := range []string{"nan", "+nan", "-nan", "inf", "-inf"} {
+		mustFail(t, "[rex]\nratio = "+v, nil, "rex.ratio")
+	}
 	mustFail(t, "[rex]\nfocus = \"yes\"", nil, "rex.focus: must be true or false")
 }
 

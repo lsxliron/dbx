@@ -2,6 +2,7 @@ package backend
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -68,6 +69,32 @@ func TestDecodeParams(t *testing.T) {
 		if _, probs := DecodeParams("w", table(t, b.body), b.rules); len(probs) != 1 {
 			t.Errorf("%q: problems %v", b.body, probs)
 		}
+	}
+	// Names that could add or change another setting in a connection
+	// string or command line are rejected, and the problem names them.
+	for _, body := range []string{
+		`params = { "" = "x" }`,
+		`params = { "a b" = "x" }`,
+		`params = { "host=evil sslmode" = "x" }`,
+		`params = { "a\tb" = "x" }`,
+		`params = { "a\nb" = 1 }`,
+		`params = { "a\u000bb" = "x" }`,
+		`params = { "a\fb" = "x" }`,
+		`params = { "a\rb" = "x" }`,
+		`params = { "a\u0000b" = "x" }`,
+	} {
+		got, probs := DecodeParams("w", table(t, body), rules)
+		if len(probs) != 1 || len(got) != 0 || probs[0].Where != "w" || !strings.Contains(probs[0].Msg, "parameter name ") {
+			t.Errorf("%s: params %v, problems %v", body, got, probs)
+		}
+	}
+	// Each bad name gets its own problem, naming it; good names are kept.
+	got, probs = DecodeParams("w", table(t, `params = { "a b" = "x", "c=d" = "y", ok_name = "z", "dash-ed" = 1 }`), rules)
+	if len(probs) != 2 || !strings.Contains(probs[0].Msg, `"a b"`) || !strings.Contains(probs[1].Msg, `"c=d"`) {
+		t.Errorf("two bad names: %v", probs)
+	}
+	if !reflect.DeepEqual(got, map[string]any{"ok_name": "z", "dash-ed": int64(1)}) {
+		t.Errorf("good names dropped: %v", got)
 	}
 	if got, probs := DecodeParams("w", table(t, `params = { a = true }`), ParamRules{AllowBool: true}); len(probs) != 0 || got["a"] != true {
 		t.Errorf("bool: %v %v", got, probs)

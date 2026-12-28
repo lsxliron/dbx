@@ -316,6 +316,12 @@ func TestGetToken(t *testing.T) {
 		{"address mismatch", map[string]string{"VAULT_ADDR": "http://other:8200"}, helperWith("t", nil), "", "", "token from token helper belongs to VAULT_ADDR=http://other:8200, not " + norm},
 		{"same address, different case", map[string]string{"VAULT_ADDR": "HTTP://Vault.Example:8200/"}, helperWith("t", nil), "t", SourceHelper, ""},
 		{"env token ignores VAULT_ADDR", map[string]string{"VAULT_TOKEN": "e", "VAULT_ADDR": "http://other:8200"}, helperWith("", nil), "e", SourceEnv, ""},
+		// A VAULT_ADDR dbx can't read could name any server: the saved
+		// token isn't sent.
+		{"invalid VAULT_ADDR, no scheme", map[string]string{"VAULT_ADDR": "vault.example:8200"}, helperWith("t", nil), "", "", "invalid VAULT_ADDR"},
+		{"invalid VAULT_ADDR, bad scheme", map[string]string{"VAULT_ADDR": "ftp://vault.example:8200"}, helperWith("t", nil), "", "", "invalid VAULT_ADDR"},
+		{"invalid VAULT_ADDR, unparsable", map[string]string{"VAULT_ADDR": "http://[::1"}, helperWith("t", nil), "", "", "invalid VAULT_ADDR"},
+		{"env token ignores invalid VAULT_ADDR", map[string]string{"VAULT_TOKEN": "e", "VAULT_ADDR": "nonsense"}, helperWith("", nil), "e", SourceEnv, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

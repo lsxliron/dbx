@@ -49,7 +49,7 @@ password = "myVault://db/mydb1#password"
 params = { sslmode = "disable" }
 ```
 
-dbx checks key names exactly, including case, and suggests the nearest valid key for a typo. `dbx config check` lists every problem at once.
+dbx checks key names exactly, including case, and suggests the nearest valid key for a typo. A `params` name can't be empty or contain whitespace, `=` or NUL, so it can't add another setting to the connection. `dbx config check` lists every problem at once.
 
 ### Imports
 
@@ -101,7 +101,7 @@ Global flags: `--config <file>`, `--verbose` (debug messages).
 
 ## Vault
 
-- **Token:** `VAULT_TOKEN`, else the token from `vault login` (the configured token helper, or `~/.vault-token`). If that saved token was issued for a different `VAULT_ADDR` than the store's address, dbx refuses it rather than send it to the wrong server.
+- **Token:** `VAULT_TOKEN`, else the token from `vault login` (the configured token helper, or `~/.vault-token`). If that saved token was issued for a different `VAULT_ADDR` than the store's address, dbx refuses it rather than send it to the wrong server. It also refuses when `VAULT_ADDR` is set but isn't an `http://` or `https://` URL, since it can't tell which server the token is for.
 
 Everything dbx prints, on stdout and stderr, is also appended to a log file: `[log] file`, else `$XDG_STATE_HOME/dbx.log`, else `~/.local/state/dbx.log`. Each line is `<RFC 3339 time> <stdout|stderr> <text>`, without colours. The file gets the same level as the terminal (`[log] level`, or debug with `--verbose`). It isn't rotated. The picker and the client's own output aren't recorded. If the file can't be written, dbx warns once and carries on.
 
