@@ -22,6 +22,7 @@ import (
 	"github.com/lsxliron/dbx/internal/logging"
 	"github.com/lsxliron/dbx/internal/picker"
 	"github.com/lsxliron/dbx/internal/rex"
+	"github.com/lsxliron/dbx/internal/version"
 )
 
 // Deps holds every outside dependency, so tests can replace them.
@@ -35,7 +36,7 @@ type Deps struct {
 	// IsTTY reports whether a stream (Stdin or Stdout) is a terminal.
 	IsTTY    func(stream any) bool
 	OpenTTY  func() (*os.File, error)
-	Pick     func(items []picker.Item, tty *os.File) (string, error)
+	Pick     func(items []picker.Item, version string, tty *os.File) (string, error)
 	Exists   func(path string) bool
 	Launcher launch.Launcher // Log is set by Run
 	Rex      rex.Opener
@@ -264,7 +265,7 @@ func (a *app) runPicker(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return exitcode.New(exitcode.Internal, "can't open the terminal", err)
 	}
-	alias, err := a.d.Pick(items, tty)
+	alias, err := a.d.Pick(items, version.String(), tty)
 	_ = tty.Close()
 	if errors.Is(err, picker.ErrCancelled) {
 		return exitcode.New(exitcode.Cancelled, "cancelled", nil)

@@ -16,6 +16,7 @@ import (
 	"github.com/lsxliron/dbx/internal/launch"
 	"github.com/lsxliron/dbx/internal/picker"
 	"github.com/lsxliron/dbx/internal/rex"
+	"github.com/lsxliron/dbx/internal/version"
 	_ "github.com/lsxliron/dbx/store/all"
 )
 
@@ -56,6 +57,7 @@ type harness struct {
 	rexErr   error
 	picked   string
 	items    []picker.Item
+	version  string
 }
 
 func newHarness(t *testing.T, cfg string) *harness {
@@ -94,8 +96,9 @@ func (h *harness) run(args ...string) int {
 		Home:    filepath.Join(h.dir, "home"),
 		IsTTY:   func(any) bool { return h.tty },
 		OpenTTY: func() (*os.File, error) { return os.Open(os.DevNull) },
-		Pick: func(items []picker.Item, _ *os.File) (string, error) {
+		Pick: func(items []picker.Item, version string, _ *os.File) (string, error) {
 			h.items = items
+			h.version = version
 			if h.picked == "" {
 				return "", picker.ErrCancelled
 			}
@@ -314,6 +317,9 @@ func TestPicker(t *testing.T) {
 	if len(h.items) != 2 || !strings.HasPrefix(h.items[1].Config, "[db.mydb1]\nfamily = \"postgres\"\n") ||
 		!strings.Contains(h.items[1].Config, `password = "myVault://db/mydb1#password"`) {
 		t.Errorf("picker items = %+v", h.items)
+	}
+	if h.version != version.String() || h.version == "" {
+		t.Errorf("picker version = %q, want %q", h.version, version.String())
 	}
 	h.picked = "localdev"
 	h.expect(0)
