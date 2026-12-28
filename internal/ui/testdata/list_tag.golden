@@ -1,0 +1,2 @@
+ALIAS	FAMILY	HOSTS	DATABASE	TAGS
+mydb1	postgres	localhost:5432 +1	myPgDatabase	dev,test

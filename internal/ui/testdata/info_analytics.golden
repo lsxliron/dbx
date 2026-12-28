@@ -1,0 +1,9 @@
+alias	analytics
+family	clickhouse
+hosts	ch.internal:9000
+database	(client default)
+tags	
+params	
+username	readonly (plain)
+password	myPass://work/clickhouse/analytics (store myPass, pass, /home/u/.password-store)
+config	/home/u/.config/dbx/config.toml

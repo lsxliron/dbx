@@ -1,0 +1,9 @@
+alias	localdev
+family	postgres
+hosts	localhost:5432
+database	(client default)
+tags	
+params	
+username	postgres (plain)
+password	(none)
+config	/home/u/.config/dbx/config.toml

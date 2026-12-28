@@ -1,0 +1,5 @@
+binaries	psql (first found on PATH)
+argv	psql -d 'host='\''localhost,localhost'\'' port='\''5432,5433'\'' dbname='\''myPgDatabase'\'' sslmode='\''disable'\''' -c 'select 1'
+set	PGPASSWORD=<myVault://db/mydb1#password> PGUSER=<myVault://db/mydb1#username>
+remove	PG* VAULT_*
+removed now	PGPASSWORD VAULT_TOKEN

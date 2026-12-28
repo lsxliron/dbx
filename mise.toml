@@ -15,3 +15,27 @@ docker run -d --name vault \
   -e 'VAULT_DEV_LISTEN_ADDRESS=0.0.0.0:1234' \
   hashicorp/vault:2.2
 '''
+
+[tasks.build]
+description = "Build ./dbx"
+run = "go build ./cmd/dbx"
+
+[tasks.test]
+description = "Run the unit tests"
+run = "go test ./..."
+
+[tasks."test:race"]
+description = "Run the unit tests with the race detector"
+run = "go test -race ./..."
+
+[tasks.cover]
+description = "Run the unit tests and print coverage by function"
+run = "go test -coverprofile=cover.out ./... && go tool cover -func=cover.out"
+
+[tasks."test:integration"]
+description = "Run the end-to-end test against the local Vault (run start_vault first)"
+run = "go test -count=1 -tags integration ./test/integration/..."
+
+[tasks.lint]
+description = "Check formatting and run go vet"
+run = 'test -z "$(gofmt -l .)" && go vet ./... && go vet -tags integration ./test/integration/...'

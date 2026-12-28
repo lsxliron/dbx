@@ -1,0 +1,4 @@
+ALIAS	FAMILY	HOSTS	DATABASE	TAGS
+analytics	clickhouse	ch.internal:9000		
+localdev	postgres	localhost:5432		
+mydb1	postgres	localhost:5432 +1	myPgDatabase	dev,test
