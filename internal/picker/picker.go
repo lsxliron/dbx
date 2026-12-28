@@ -35,28 +35,29 @@ type Item struct {
 // ErrCancelled means the user left the picker without choosing.
 var ErrCancelled = errors.New("cancelled")
 
-// Banner is the ASCII-art title.
-const Banner = `     _ _
-  __| | |____  __
- / _' | '_ \ \/ /
-| (_| | |_) >  <
- \__,_|_.__/_/\_\`
+// Banner is the title, "DBX" in block letters with a shadow.
+const Banner = `██████╗ ██████╗ ██╗  ██╗
+██╔══██╗██╔══██╗╚██╗██╔╝
+██║  ██║██████╔╝ ╚███╔╝
+██║  ██║██╔══██╗ ██╔██╗
+██████╔╝██████╔╝██╔╝ ██╗
+╚═════╝ ╚═════╝ ╚═╝  ╚═╝`
 
-var (
-	bannerStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
-	headerStyle   = lipgloss.NewStyle().Bold(true)
-	selectedStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color("6"))
-	dimStyle      = lipgloss.NewStyle().Faint(true)
-	keyStyle      = lipgloss.NewStyle().Bold(true)
-	searchStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+// The banner's margin: blank lines above it and columns before it.
+const (
+	bannerTop  = 1
+	bannerLeft = 2
 )
+
+// bannerLines is the lines the banner takes: its top margin, its height and
+// the blank line after it, so the layout follows the banner if it changes.
+var bannerLines = bannerTop + strings.Count(Banner, "\n") + 2
 
 // Screen layout, top to bottom: the banner and a blank line (only on a
 // screen tall enough, so short screens keep room for rows), the search box
 // and a blank line, the table box, which takes every line left, and the
 // shortcuts on the last line.
 const (
-	bannerLines     = 6  // the banner's 5 lines and a blank line
 	searchLines     = 2  // the search box and a blank line
 	boxChrome       = 4  // the box's top border, header, rule and bottom border
 	shortcutLines   = 1  // the shortcut line
@@ -71,6 +72,7 @@ const (
 )
 
 type model struct {
+	version   string // dbx's version, shown in the header
 	items     []Item
 	matches   []int // indexes into items that match the query
 	cursor    int   // index into matches
@@ -364,11 +366,6 @@ func (m model) popupBodyRows() int {
 	return max(h-2-4, 1)
 }
 
-var popupStyle = lipgloss.NewStyle().
-	Border(lipgloss.RoundedBorder()).
-	BorderForeground(lipgloss.Color("6")).
-	Padding(0, 1)
-
 // scrollbar returns one character per body row: a track with a thumb whose
 // size and position show the visible part of total lines.
 func scrollbar(rows, total, offset int) []string {
@@ -380,7 +377,7 @@ func scrollbar(rows, total, offset int) []string {
 	bar := make([]string, rows)
 	for i := range bar {
 		if i >= pos && i < pos+thumb {
-			bar[i] = searchStyle.Render("┃")
+			bar[i] = thumbStyle.Render("┃")
 		} else {
 			bar[i] = dimStyle.Render("│")
 		}
@@ -442,11 +439,11 @@ func (m model) popup() string {
 	}
 	footer := strings.Join(keys, dimStyle.Render(" • "))
 	// The title, with the visible line range on the right when scrolling.
-	title := headerStyle.Render(it.Alias) + dimStyle.Render(" (read-only)")
+	title := popupTitleStyle.Render(it.Alias) + dimStyle.Render(" (read-only)")
 	if scrollable {
 		pos := fmt.Sprintf("%d–%d of %d", start+1, end, len(lines))
 		gap := inner - ansi.StringWidth(title) - ansi.StringWidth(pos)
-		title += strings.Repeat(" ", max(gap, 1)) + dimStyle.Render(pos)
+		title += strings.Repeat(" ", max(gap, 1)) + positionStyle.Render(pos)
 	}
 
 	all := append([]string{cell(title, inner), cell("", inner)}, body...)
@@ -506,24 +503,56 @@ func (m model) screen() string {
 func (m model) render() string {
 	var lines []string
 	if m.showBanner() {
-		lines = append(lines, bannerStyle.Render(Banner), "")
+		lines = append(lines, m.fit(m.header()), "")
 	}
 	lines = append(lines, m.fit(m.searchBox()), "", m.table(), m.fit(m.shortcuts()))
 	return strings.Join(lines, "\n")
 }
 
-// fit truncates a line to the terminal width, so it never wraps.
+// header is the banner, each line in the next colour of the gradient, with
+// the version beside its last line, inside its top and left margin.
+func (m model) header() string {
+	lines := strings.Split(Banner, "\n")
+	width := 0
+	for _, l := range lines {
+		width = max(width, ansi.StringWidth(l))
+	}
+	for i, l := range lines {
+		style := lipgloss.NewStyle().Bold(true).Foreground(bannerGradient[min(i, len(bannerGradient)-1)])
+		lines[i] = strings.Repeat(" ", bannerLeft) + style.Render(l+strings.Repeat(" ", width-ansi.StringWidth(l)))
+	}
+	if m.version != "" {
+		lines[len(lines)-1] += "  " + versionStyle.Render(m.version)
+	}
+	return strings.Repeat("\n", bannerTop) + strings.Join(lines, "\n")
+}
+
+// versionLabel is the version for the table box's top border, used when the
+// screen is too short for the banner.
+func (m model) versionLabel() string {
+	if m.version == "" || m.showBanner() {
+		return ""
+	}
+	return " dbx " + m.version + " "
+}
+
+// fit truncates a line to the terminal width, so it never wraps. A
+// multi-line string is cut line by line.
 func (m model) fit(s string) string {
 	if m.width <= 0 {
 		return s
 	}
-	return ansi.Truncate(s, m.width, "…")
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = ansi.Truncate(l, m.width, "…")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m model) searchBox() string {
 	switch {
 	case m.searching:
-		return searchStyle.Render("Search: ") + m.query + "█"
+		return searchStyle.Render("Search: ") + m.query + cursorStyle.Render("█")
 	case m.query != "":
 		return searchStyle.Render("Search: ") + m.query
 	default:
@@ -579,8 +608,6 @@ func columnWidths(natural []int, total int) []int {
 	return widths
 }
 
-var borderStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-
 // table draws the entries in a bordered box: the header, a rule, and the
 // rows. With the screen size known the box spans the full width and is
 // padded with empty rows to fill the height; the bottom border shows the
@@ -619,6 +646,14 @@ func (m model) table() string {
 		}
 		return strings.Join(parts, strings.Repeat(" ", columnGap))
 	}
+	// colored is a row that isn't selected, each column in its colour.
+	colored := func(cells []string) string {
+		parts := make([]string, len(cells))
+		for i, c := range cells {
+			parts[i] = columnStyles[i%len(columnStyles)].Render(cell(c, widths[i]))
+		}
+		return strings.Join(parts, strings.Repeat(" ", columnGap))
+	}
 	if inner == 0 {
 		inner = markerWidth + columnGap*(len(widths)-1)
 		for _, w := range widths {
@@ -632,13 +667,13 @@ func (m model) table() string {
 		if fill < 1 {
 			label, fill = "", inner+2
 		}
-		return borderStyle.Render(left+strings.Repeat("─", fill-min(fill, 1))) + dimStyle.Render(label) +
+		return borderStyle.Render(left+strings.Repeat("─", fill-min(fill, 1))) + positionStyle.Render(label) +
 			borderStyle.Render(strings.Repeat("─", min(fill, 1))+right)
 	}
 	plain := func(s string) string { return bar + " " + cell(s, inner) + " " + bar }
 
 	out := []string{
-		edge("╭", "╮", ""),
+		edge("╭", "╮", m.versionLabel()),
 		bar + " " + headerStyle.Render(cell("  "+line(headers), inner)) + " " + bar,
 		borderStyle.Render("├" + strings.Repeat("─", inner+2) + "┤"),
 	}
@@ -655,7 +690,7 @@ func (m model) table() string {
 			// border.
 			out = append(out, bar+selectedStyle.Render(" "+cell("> "+line(rows[i]), inner)+" ")+bar)
 		} else {
-			out = append(out, plain("  "+line(rows[i])))
+			out = append(out, plain("  "+colored(rows[i])))
 		}
 	}
 	// Fill the rest of the screen's height with empty rows.
@@ -675,11 +710,11 @@ func (m model) shortcuts() string {
 	var list []sc
 	switch {
 	case m.searching:
-		list = []sc{{"type", "to filter"}, {"↑/↓", "move"}, {"enter", "done"}, {"esc", "clear search"}}
+		list = []sc{{"type", "to filter"}, {"↑/↓", "move"}, {"enter", "done"}, {"esc", "clear filter"}}
 	case m.query != "":
-		list = []sc{{"j", "down"}, {"k", "up"}, {"/", "search"}, {"y", "view config"}, {"enter", "select"}, {"esc", "clear search"}, {"q", "quit"}}
+		list = []sc{{"j", "down"}, {"k", "up"}, {"/", "filter"}, {"y", "view config"}, {"enter", "select"}, {"esc", "clear filter"}, {"q", "quit"}}
 	default:
-		list = []sc{{"j", "down"}, {"k", "up"}, {"/", "search"}, {"y", "view config"}, {"enter", "select"}, {"q", "quit"}}
+		list = []sc{{"j", "down"}, {"k", "up"}, {"/", "filter"}, {"y", "view config"}, {"enter", "select"}, {"q", "quit"}}
 	}
 	parts := make([]string, len(list))
 	for i, s := range list {
@@ -689,17 +724,19 @@ func (m model) shortcuts() string {
 }
 
 // Pick shows the picker on tty and returns the chosen alias, or
-// ErrCancelled. It returns after the terminal is restored. items must not be
-// empty.
-func Pick(items []Item, tty *os.File) (string, error) {
-	p := tea.NewProgram(newModel(items), tea.WithInput(tty), tea.WithOutput(tty))
+// ErrCancelled. version is shown in the header. It returns after the
+// terminal is restored. items must not be empty.
+func Pick(items []Item, version string, tty *os.File) (string, error) {
+	m := newModel(items)
+	m.version = version
+	p := tea.NewProgram(m, tea.WithInput(tty), tea.WithOutput(tty))
 	final, err := p.Run()
 	if err != nil {
 		return "", err
 	}
-	m := final.(model)
-	if m.cancelled || m.chosen == "" {
+	done := final.(model)
+	if done.cancelled || done.chosen == "" {
 		return "", ErrCancelled
 	}
-	return m.chosen, nil
+	return done.chosen, nil
 }

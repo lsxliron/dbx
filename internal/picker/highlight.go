@@ -3,19 +3,6 @@ package picker
 import (
 	"strings"
 	"unicode"
-
-	"charm.land/lipgloss/v2"
-)
-
-// TOML syntax colours, from the terminal's 16-colour palette.
-var (
-	tomlHeader  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
-	tomlKey     = lipgloss.NewStyle().Foreground(lipgloss.Color("4"))
-	tomlString  = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
-	tomlRef     = lipgloss.NewStyle().Foreground(lipgloss.Color("3")) // a secret-store reference
-	tomlLiteral = lipgloss.NewStyle().Foreground(lipgloss.Color("5")) // numbers, booleans, dates
-	tomlPunct   = lipgloss.NewStyle().Faint(true)
-	tomlComment = lipgloss.NewStyle().Faint(true).Italic(true)
 )
 
 // highlightTOML colours one line of TOML. It is a display aid, not a parser:

@@ -2,6 +2,7 @@ package picker
 
 import (
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -157,7 +158,7 @@ func TestSearch(t *testing.T) {
 		t.Fatalf("enter in search: quit %v searching %v query %q visible %v", quit, s.searching, s.query, visible(s))
 	}
 	text := logging.StripANSI(s.View().Content)
-	if strings.Contains(text, "analytics") || !strings.Contains(text, "Search: postgres") || !strings.Contains(text, "esc clear search") {
+	if strings.Contains(text, "analytics") || !strings.Contains(text, "Search: postgres") || !strings.Contains(text, "esc clear filter") {
 		t.Errorf("filtered view:\n%s", text)
 	}
 	s, quit = press(s, "j", "enter")
@@ -227,12 +228,12 @@ func TestView(t *testing.T) {
 	}
 	text := logging.StripANSI(v.Content)
 	for _, want := range []string{
-		"\\__,_|_.__/_/\\_\\",                // banner
+		bannerLast(),                         // banner
 		"press / to search",                  // search box
 		"NAME", "FAMILY", "DATABASE", "TAGS", // columns
 		"> analytics", "clickhouse", "-", "prod", // selected row
 		"mydb1", "myPgDatabase", "dev, test", // other rows
-		"j down", "k up", "/ search", "enter select", "q quit", // shortcuts
+		"j down", "k up", "/ filter", "enter select", "q quit", // shortcuts
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("view lacks %q:\n%s", want, text)
@@ -247,7 +248,7 @@ func TestView(t *testing.T) {
 	s, _ := press(m, "/")
 	s = typeText(s, "zzz")
 	text = logging.StripANSI(s.View().Content)
-	if !strings.Contains(text, "Search: zzz█") || !strings.Contains(text, "no matches") || !strings.Contains(text, "esc clear search") || !strings.Contains(text, "enter done") {
+	if !strings.Contains(text, "Search: zzz█") || !strings.Contains(text, "no matches") || !strings.Contains(text, "esc clear filter") || !strings.Contains(text, "enter done") {
 		t.Errorf("search view:\n%s", text)
 	}
 }
@@ -257,9 +258,9 @@ func TestScrolling(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		many = append(many, Item{Alias: string(rune('a'+i%26)) + string(rune('a'+i/26)), Family: "postgres"})
 	}
-	// 25 lines: banner 6, search 2, box chrome 4, shortcuts 1, so 12 rows.
+	// 25 lines: banner and blank line, search 2, box chrome 4, shortcuts 1.
 	// 12 lines: too short for the banner, so 12-2-4-1 = 5 rows.
-	for _, tt := range []struct{ height, rows int }{{25, 12}, {12, 5}} {
+	for _, tt := range []struct{ height, rows int }{{25, 25 - bannerLines - 2 - 4 - 1}, {12, 5}} {
 		next, _ := newModel(many).Update(tea.WindowSizeMsg{Width: 80, Height: tt.height})
 		m := next.(model)
 		for i := 0; i < 15; i++ {
@@ -272,7 +273,7 @@ func TestScrolling(t *testing.T) {
 		if !strings.Contains(text, "> "+many[15].Alias) || !strings.Contains(text, " 16/30 ") {
 			t.Errorf("height %d: selected row or position not shown:\n%s", tt.height, text)
 		}
-		if got := strings.Contains(text, "|_) >"); got != (tt.height >= minBannerHeight) {
+		if got := strings.Contains(text, bannerLast()); got != (tt.height >= minBannerHeight) {
 			t.Errorf("height %d: banner shown = %v", tt.height, got)
 		}
 	}
@@ -460,5 +461,111 @@ func TestColumnWidths(t *testing.T) {
 		if got := columnWidths(tt.natural, tt.total); !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("columnWidths(%v, %d) = %v, want %v", tt.natural, tt.total, got, tt.want)
 		}
+	}
+}
+
+func TestVersionInHeader(t *testing.T) {
+	m := sized(newModel(items), 100, 30)
+	m.version = "dev 942bcd2"
+	lines := strings.Split(logging.StripANSI(m.View().Content), "\n")
+	// Beside the banner's last line.
+	last := bannerLines - 2
+	if !strings.HasPrefix(lines[last], strings.Repeat(" ", bannerLeft)+bannerLast()) || !strings.HasSuffix(lines[last], "  dev 942bcd2") {
+		t.Errorf("banner's last line = %q", lines[last])
+	}
+	if strings.Count(strings.Join(lines, "\n"), "942bcd2") != 1 {
+		t.Error("version shown more than once")
+	}
+
+	// Too short for the banner: in the box's top border instead.
+	m = sized(m, 100, 12)
+	lines = strings.Split(logging.StripANSI(m.View().Content), "\n")
+	top := ""
+	for _, l := range lines {
+		if strings.HasPrefix(l, "╭") {
+			top = l
+		}
+	}
+	if !strings.Contains(top, " dbx dev 942bcd2 ") || ansi.StringWidth(top) != 100 {
+		t.Errorf("top border = %q", top)
+	}
+	if len(lines) != 12 {
+		t.Errorf("%d lines, want 12", len(lines))
+	}
+
+	// Narrow: the banner line is cut rather than wrapped.
+	m = sized(m, 22, 30)
+	for _, l := range strings.Split(m.View().Content, "\n") {
+		if ansi.StringWidth(l) > 22 {
+			t.Errorf("line overflows: %q", logging.StripANSI(l))
+		}
+	}
+
+	// No version: the banner alone.
+	m = sized(newModel(items), 100, 30)
+	if l := strings.Split(logging.StripANSI(m.View().Content), "\n")[last]; strings.TrimRight(l, " ") != strings.Repeat(" ", bannerLeft)+bannerLast() {
+		t.Errorf("banner's last line without a version = %q", l)
+	}
+}
+
+// bannerLast is the banner's last line.
+func bannerLast() string {
+	lines := strings.Split(Banner, "\n")
+	return lines[len(lines)-1]
+}
+
+// TestBannerLayout checks the layout follows the banner's height, and that
+// each banner line gets a colour of the gradient.
+func TestBannerLayout(t *testing.T) {
+	n := strings.Count(Banner, "\n") + 1
+	if bannerLines != bannerTop+n+1 {
+		t.Errorf("bannerLines = %d, want %d (the top margin, the banner and a blank line)", bannerLines, bannerTop+n+1)
+	}
+	if len(bannerGradient) < n {
+		t.Errorf("%d gradient colours for a %d-line banner", len(bannerGradient), n)
+	}
+	for _, h := range []int{minBannerHeight, 40} {
+		m := sized(newModel(items), 100, h)
+		lines := strings.Split(logging.StripANSI(m.View().Content), "\n")
+		if len(lines) != h {
+			t.Errorf("height %d: %d lines", h, len(lines))
+			continue
+		}
+		// The top margin is blank; the banner starts after it, indented.
+		for i := 0; i < bannerTop; i++ {
+			if strings.TrimSpace(lines[i]) != "" {
+				t.Errorf("height %d: margin line %d = %q", h, i, lines[i])
+			}
+		}
+		for i, b := range strings.Split(Banner, "\n") {
+			if !strings.HasPrefix(lines[bannerTop+i], strings.Repeat(" ", bannerLeft)+b) {
+				t.Errorf("height %d: banner line %d = %q", h, i, lines[bannerTop+i])
+			}
+		}
+	}
+}
+
+// TestOnlySelectedRowHasBackground checks the picker leaves the terminal's
+// background alone: only the selected row sets a background colour, on the
+// main screen and in the config popup.
+func TestOnlySelectedRowHasBackground(t *testing.T) {
+	its := append([]Item(nil), items...)
+	its[1].Config = "[db.localdev]\nfamily = \"postgres\" # comment\nhosts = [\"localhost:5432\"]\nparams = { a = 1 }\n"
+	m := sized(newModel(its), 100, 30)
+	m.version = "dev 942bcd2"
+	m, _ = press(m, "j")
+	bg := regexp.MustCompile(`\x1b\[[0-9;:]*(;|\[)48[;:]`)
+	for _, screen := range []model{m, func() model { p, _ := press(m, "y"); return p }()} {
+		for _, l := range strings.Split(screen.View().Content, "\n") {
+			plain := logging.StripANSI(l)
+			hasBG := bg.MatchString(l) || strings.Contains(l, "\x1b[48")
+			if hasBG && !strings.Contains(plain, "> localdev") {
+				t.Errorf("line sets a background: %q", plain)
+			}
+		}
+	}
+	// The selected row does have one.
+	if !strings.Contains(m.View().Content, "48;2;") && !strings.Contains(m.View().Content, "48:2:") {
+		t.Error("the selected row has no background colour")
 	}
 }
