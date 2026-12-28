@@ -99,3 +99,41 @@ zeta = 1.5
 		t.Errorf("quoted alias = %q", got)
 	}
 }
+
+func TestStoreTOML(t *testing.T) {
+	raw := []byte(`
+[secretStore.myVault]
+mountPath = "secret"
+# a comment
+url = "http://localhost:1234"
+kvVersion = 2
+kind = "vault"
+
+[secretStore.myPass]
+storeDir = "~/.password-store"
+kind = "pass"
+token = "hunter2"
+password = "SECRET"
+`)
+	got, err := StoreTOML(raw, "myVault")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[secretStore.myVault]\nkind = \"vault\"\nurl = \"http://localhost:1234\"\nmountPath = \"secret\"\nkvVersion = 2\n"
+	if got != want {
+		t.Errorf("StoreTOML =\n%s\nwant\n%s", got, want)
+	}
+	// Unknown keys follow, sorted; a password is redacted.
+	got, _ = StoreTOML(raw, "myPass")
+	want = "[secretStore.myPass]\nkind = \"pass\"\nstoreDir = \"~/.password-store\"\npassword = \"[redacted]\"\ntoken = \"hunter2\"\n"
+	if got != want {
+		t.Errorf("StoreTOML =\n%s\nwant\n%s", got, want)
+	}
+	if _, err := StoreTOML(raw, "missing"); err == nil {
+		t.Error("missing store gave no error")
+	}
+	// Stores and entries are separate sections.
+	if _, err := EntryTOML(raw, "myVault"); err == nil {
+		t.Error("EntryTOML found a store")
+	}
+}

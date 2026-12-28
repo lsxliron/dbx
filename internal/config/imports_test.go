@@ -113,6 +113,9 @@ username = "myVault://db/prod#username"
 			t.Errorf("%s.Source = %q, want %s", alias, src, file)
 		}
 	}
+	if got := cfg.StoreSources["myVault"]; got != wantFiles[0] {
+		t.Errorf("myVault's source = %q, want the main file", got)
+	}
 	if !cfg.DBs["devdb"].Password.IsRef() || !cfg.DBs["proddb"].Username.IsRef() {
 		t.Error("references to the main file's store weren't resolved")
 	}

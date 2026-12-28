@@ -201,6 +201,7 @@ func Parse(path string, data []byte, dc backend.DecodeContext) (*Config, error) 
 		l.addAll(probs)
 		if in != nil && !hasErrors(probs) {
 			cfg.Stores[name] = in
+			cfg.StoreSources[name] = src.path
 		}
 	}
 

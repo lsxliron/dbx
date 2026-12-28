@@ -55,6 +55,18 @@ var columnStyles = []lipgloss.Style{
 	lipgloss.NewStyle().Foreground(green),
 }
 
+// Stores page columns: NAME, KIND.
+var storeColumnStyles = []lipgloss.Style{
+	lipgloss.NewStyle().Bold(true),
+	lipgloss.NewStyle().Foreground(cyan),
+}
+
+// Page names in the table box's top border.
+var (
+	tabActiveStyle = lipgloss.NewStyle().Bold(true).Foreground(pink)
+	tabStyle       = lipgloss.NewStyle().Foreground(muted)
+)
+
 // Config popup.
 var (
 	popupStyle = lipgloss.NewStyle().

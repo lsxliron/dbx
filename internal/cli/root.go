@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -36,7 +37,7 @@ type Deps struct {
 	// IsTTY reports whether a stream (Stdin or Stdout) is a terminal.
 	IsTTY    func(stream any) bool
 	OpenTTY  func() (*os.File, error)
-	Pick     func(items []picker.Item, version string, tty *os.File) (string, error)
+	Pick     func(items []picker.Item, stores []picker.Store, version string, tty *os.File) (string, error)
 	Exists   func(path string) bool
 	Launcher launch.Launcher // Log is set by Run
 	Rex      rex.Opener
@@ -246,26 +247,35 @@ func (a *app) runPicker(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintf(a.log.Stderr(), "dbx: no connections configured in %s\n", cfg.Path)
 		return nil
 	}
-	// The config view shows each entry from the file it is defined in. A
-	// file that can't be read leaves the view empty.
+	// The config view shows each entry and store from the file it is
+	// defined in. A file that can't be read leaves the view empty.
 	raws := map[string][]byte{}
+	read := func(path string) []byte {
+		raw, ok := raws[path]
+		if !ok {
+			raw, _ = os.ReadFile(path)
+			raws[path] = raw
+		}
+		return raw
+	}
 	var items []picker.Item
 	for _, alias := range aliases(cfg) {
 		db := cfg.DBs[alias]
-		raw, ok := raws[db.Source]
-		if !ok {
-			raw, _ = os.ReadFile(db.Source)
-			raws[db.Source] = raw
-		}
 		it := pickerItem(db)
-		it.Config, _ = config.EntryTOML(raw, alias)
+		it.Config, _ = config.EntryTOML(read(db.Source), alias)
 		items = append(items, it)
+	}
+	var stores []picker.Store
+	for _, name := range slices.Sorted(maps.Keys(cfg.Stores)) {
+		st := picker.Store{Name: name, Kind: cfg.Stores[name].Kind()}
+		st.Config, _ = config.StoreTOML(read(cfg.StoreSources[name]), name)
+		stores = append(stores, st)
 	}
 	tty, err := a.d.OpenTTY()
 	if err != nil {
 		return exitcode.New(exitcode.Internal, "can't open the terminal", err)
 	}
-	alias, err := a.d.Pick(items, version.String(), tty)
+	alias, err := a.d.Pick(items, stores, version.String(), tty)
 	_ = tty.Close()
 	if errors.Is(err, picker.ErrCancelled) {
 		return exitcode.New(exitcode.Cancelled, "cancelled", nil)

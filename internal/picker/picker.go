@@ -1,10 +1,12 @@
 // Package picker is the interactive connection picker shown by plain `dbx`.
 //
-// The screen has, from top to bottom: a "dbx" banner, a search box, a table
-// of connections (name, family, database, tags), and the keyboard shortcuts.
+// The screen has, from top to bottom: a "dbx" banner, a search box, a table,
+// and the keyboard shortcuts. There are two screens: the databases (name,
+// family, database, tags), shown first, and the secret stores (name, kind);
+// Tab switches between them, and each keeps its own filter and selection.
 // Pressing / focuses the search box; typing filters the table as you type,
 // and Enter keeps the filter and returns to the table. Pressing y opens a
-// read-only popup with the selected entry's config.
+// read-only popup with the selected row's config.
 package picker
 
 import (
@@ -32,6 +34,31 @@ type Item struct {
 	Config   string // the entry's [db.<alias>] table as TOML, for the y view
 }
 
+// Store is one secret store in the picker's stores screen.
+type Store struct {
+	Name   string
+	Kind   string // "vault", "pass"
+	Config string // the store's [secretStore.<name>] table as TOML, for the y view
+}
+
+// page is which list the picker shows.
+type page int
+
+const (
+	dbPage    page = iota // the databases, shown first
+	storePage             // the secret stores
+)
+
+// listState is a page's filter and selection, kept while the other page is
+// shown.
+type listState struct {
+	ready   bool // filtered at least once
+	matches []int
+	cursor  int
+	offset  int
+	query   string
+}
+
 // ErrCancelled means the user left the picker without choosing.
 var ErrCancelled = errors.New("cancelled")
 
@@ -54,11 +81,11 @@ const (
 var bannerLines = bannerTop + strings.Count(Banner, "\n") + 2
 
 // Screen layout, top to bottom: the banner and a blank line (only on a
-// screen tall enough, so short screens keep room for rows), the search box
-// and a blank line, the table box, which takes every line left, and the
-// shortcuts on the last line.
+// screen tall enough, so short screens keep room for rows), the search box,
+// the page hint and a blank line, the table box, which takes every line
+// left, and the shortcuts on the last line.
 const (
-	searchLines     = 2  // the search box and a blank line
+	searchLines     = 3  // the search box, the page hint and a blank line
 	boxChrome       = 4  // the box's top border, header, rule and bottom border
 	shortcutLines   = 1  // the shortcut line
 	minBannerHeight = 20 // the shortest screen that shows the banner
@@ -74,9 +101,12 @@ const (
 type model struct {
 	version   string // dbx's version, shown in the header
 	items     []Item
-	matches   []int // indexes into items that match the query
-	cursor    int   // index into matches
-	offset    int   // first visible row, for scrolling
+	stores    []Store
+	page      page      // the list shown; the fields below are its state
+	other     listState // the other page's state
+	matches   []int     // indexes into the shown list that match the query
+	cursor    int       // index into matches
+	offset    int       // first visible row, for scrolling
 	query     string
 	searching bool // the search box has focus
 	width     int  // terminal width; 0 until known
@@ -85,7 +115,7 @@ type model struct {
 	cancelled bool
 
 	viewing    bool // the config popup is open
-	viewItem   int  // index into items of the entry shown
+	viewItem   int  // index into the shown list of the row shown
 	viewOffset int  // first body line shown, for scrolling
 }
 
@@ -93,6 +123,79 @@ func newModel(items []Item) model {
 	m := model{items: items}
 	m.filter()
 	return m
+}
+
+// switchTo shows page pg, saving the shown page's filter and selection and
+// restoring pg's.
+func (m *model) switchTo(pg page) {
+	if pg == m.page {
+		return
+	}
+	shown := listState{ready: true, matches: m.matches, cursor: m.cursor, offset: m.offset, query: m.query}
+	next := m.other
+	m.page, m.other = pg, shown
+	m.matches, m.cursor, m.offset, m.query = next.matches, next.cursor, next.offset, next.query
+	if !next.ready {
+		m.matches = nil
+		m.filter()
+	}
+	m.move(0)
+}
+
+// The shown list, row by row.
+
+func (m model) rowCount() int {
+	if m.page == storePage {
+		return len(m.stores)
+	}
+	return len(m.items)
+}
+
+func (m model) rowMatches(i int, query string) bool {
+	if m.page == storePage {
+		return matchesAll(query, []string{m.stores[i].Name, m.stores[i].Kind})
+	}
+	return m.items[i].matches(query)
+}
+
+func (m model) rowCells(i int) []string {
+	if m.page == storePage {
+		return []string{m.stores[i].Name, m.stores[i].Kind}
+	}
+	it := m.items[i]
+	db := it.Database
+	if db == "" {
+		db = "-"
+	}
+	return []string{it.Alias, it.Family, db, strings.Join(it.Tags, ", ")}
+}
+
+func (m model) rowTitle(i int) string {
+	if m.page == storePage {
+		return m.stores[i].Name
+	}
+	return m.items[i].Alias
+}
+
+func (m model) rowConfig(i int) string {
+	if m.page == storePage {
+		return m.stores[i].Config
+	}
+	return m.items[i].Config
+}
+
+func (m model) headers() []string {
+	if m.page == storePage {
+		return []string{"NAME", "KIND"}
+	}
+	return []string{"NAME", "FAMILY", "DATABASE", "TAGS"}
+}
+
+func (m model) styles() []lipgloss.Style {
+	if m.page == storePage {
+		return storeColumnStyles
+	}
+	return columnStyles
 }
 
 // searchText is what the query is matched against: name, family, database,
@@ -107,7 +210,12 @@ func (it Item) searchText() []string {
 // matches reports whether every word of query is a case-insensitive
 // substring of one of the item's searched fields.
 func (it Item) matches(query string) bool {
-	fields := it.searchText()
+	return matchesAll(query, it.searchText())
+}
+
+// matchesAll reports whether every word of query is a case-insensitive
+// substring of one of fields.
+func matchesAll(query string, fields []string) bool {
 	for _, word := range strings.Fields(strings.ToLower(query)) {
 		found := false
 		for _, f := range fields {
@@ -125,8 +233,8 @@ func (it Item) matches(query string) bool {
 
 func (m *model) filter() {
 	m.matches = m.matches[:0]
-	for i, it := range m.items {
-		if it.matches(m.query) {
+	for i := range m.rowCount() {
+		if m.rowMatches(i, m.query) {
 			m.matches = append(m.matches, i)
 		}
 	}
@@ -203,11 +311,16 @@ func (m model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if len(m.matches) > 0 {
-			m.chosen = m.items[m.matches[m.cursor]].Alias
-			return m, tea.Quit
+		if len(m.matches) == 0 {
+			return m, nil
 		}
-		return m, nil
+		if m.page == storePage {
+			// A store isn't something to connect to: Enter shows its config.
+			m.viewing, m.viewItem, m.viewOffset = true, m.matches[m.cursor], 0
+			return m, nil
+		}
+		m.chosen = m.items[m.matches[m.cursor]].Alias
+		return m, tea.Quit
 	case "up":
 		m.move(-1)
 		return m, nil
@@ -249,6 +362,13 @@ func (m model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.move(-1)
 	case "/":
 		m.searching = true
+	case "tab", "shift+tab":
+		// Two pages, so either direction shows the other.
+		if m.page == dbPage {
+			m.switchTo(storePage)
+		} else {
+			m.switchTo(dbPage)
+		}
 	case "y":
 		if len(m.matches) > 0 {
 			m.viewing, m.viewItem, m.viewOffset = true, m.matches[m.cursor], 0
@@ -300,9 +420,9 @@ func (m *model) scrollPopup(delta int) {
 // lines too long for the popup wrapped, continuation rows indented, so no
 // text is hidden.
 func (m model) popupLines() []string {
-	text := strings.TrimRight(m.items[m.viewItem].Config, "\n")
+	text := strings.TrimRight(m.rowConfig(m.viewItem), "\n")
 	if text == "" {
-		return []string{dimStyle.Render("(the config for this entry isn't available)")}
+		return []string{dimStyle.Render("(the config isn't available)")}
 	}
 	width := m.popupTextWidth()
 	var rows []string
@@ -388,7 +508,6 @@ func scrollbar(rows, total, offset int) []string {
 // popup renders the read-only config box: 50% of the screen wide and 75%
 // high, with the config scrolling inside it.
 func (m model) popup() string {
-	it := m.items[m.viewItem]
 	lines := m.popupLines()
 	rows := m.popupBodyRows()
 	start := min(m.viewOffset, max(len(lines)-rows, 0))
@@ -439,7 +558,7 @@ func (m model) popup() string {
 	}
 	footer := strings.Join(keys, dimStyle.Render(" • "))
 	// The title, with the visible line range on the right when scrolling.
-	title := popupTitleStyle.Render(it.Alias) + dimStyle.Render(" (read-only)")
+	title := popupTitleStyle.Render(m.rowTitle(m.viewItem)) + dimStyle.Render(" (read-only)")
 	if scrollable {
 		pos := fmt.Sprintf("%d–%d of %d", start+1, end, len(lines))
 		gap := inner - ansi.StringWidth(title) - ansi.StringWidth(pos)
@@ -505,7 +624,7 @@ func (m model) render() string {
 	if m.showBanner() {
 		lines = append(lines, m.fit(m.header()), "")
 	}
-	lines = append(lines, m.fit(m.searchBox()), "", m.table(), m.fit(m.shortcuts()))
+	lines = append(lines, m.fit(m.searchBox()), m.fit(m.pageHint()), "", m.table(), m.fit(m.shortcuts()))
 	return strings.Join(lines, "\n")
 }
 
@@ -555,9 +674,27 @@ func (m model) searchBox() string {
 		return searchStyle.Render("Search: ") + m.query + cursorStyle.Render("█")
 	case m.query != "":
 		return searchStyle.Render("Search: ") + m.query
+	case m.page == storePage:
+		return keyHint("/", "to search name or kind")
 	default:
-		return dimStyle.Render("Search: press / to search name, family, database, tags, hosts or secret store")
+		return keyHint("/", "to search name, family, database, tags, hosts or secret store")
 	}
+}
+
+// keyHint is a help line, "Press <key> <rest>", with the key in the
+// shortcut key colour.
+func keyHint(key, rest string) string {
+	return dimStyle.Render("Press ") + keyStyle.Render(key) + dimStyle.Render(" "+rest)
+}
+
+// pageHint is the line under the search box saying how to switch pages. It
+// is blank while the search box has focus, where Tab does nothing; the line
+// stays, so the layout doesn't move.
+func (m model) pageHint() string {
+	if m.searching {
+		return ""
+	}
+	return dimStyle.Render("Use ") + keyStyle.Render("tab") + dimStyle.Render(" to toggle between secret stores and databases")
 }
 
 // deleteWord removes the last word of s, and the spaces after it, like
@@ -608,20 +745,34 @@ func columnWidths(natural []int, total int) []int {
 	return widths
 }
 
-// table draws the entries in a bordered box: the header, a rule, and the
-// rows. With the screen size known the box spans the full width and is
-// padded with empty rows to fill the height; the bottom border shows the
-// selected row's position.
+// tabs is the page names for the table box's top border, the shown one
+// highlighted.
+func (m model) tabs() string {
+	names := []struct {
+		pg   page
+		name string
+	}{{dbPage, " Databases "}, {storePage, " Secret stores "}}
+	parts := make([]string, len(names))
+	for i, n := range names {
+		if n.pg == m.page {
+			parts[i] = tabActiveStyle.Render(n.name)
+		} else {
+			parts[i] = tabStyle.Render(n.name)
+		}
+	}
+	return strings.Join(parts, borderStyle.Render("─"))
+}
+
+// table draws the shown list in a bordered box: the header, a rule, and the
+// rows. The top border names the pages; with the screen size known the box
+// spans the full width and is padded with empty rows to fill the height; the
+// bottom border shows the selected row's position.
 func (m model) table() string {
-	headers := []string{"NAME", "FAMILY", "DATABASE", "TAGS"}
+	headers := m.headers()
+	styles := m.styles()
 	rows := make([][]string, len(m.matches))
 	for i, idx := range m.matches {
-		it := m.items[idx]
-		db := it.Database
-		if db == "" {
-			db = "-"
-		}
-		rows[i] = []string{it.Alias, it.Family, db, strings.Join(it.Tags, ", ")}
+		rows[i] = m.rowCells(idx)
 	}
 	natural := make([]int, len(headers))
 	for i, h := range headers {
@@ -650,7 +801,7 @@ func (m model) table() string {
 	colored := func(cells []string) string {
 		parts := make([]string, len(cells))
 		for i, c := range cells {
-			parts[i] = columnStyles[i%len(columnStyles)].Render(cell(c, widths[i]))
+			parts[i] = styles[i%len(styles)].Render(cell(c, widths[i]))
 		}
 		return strings.Join(parts, strings.Repeat(" ", columnGap))
 	}
@@ -662,18 +813,27 @@ func (m model) table() string {
 	}
 
 	bar := borderStyle.Render("│")
-	edge := func(left, right, label string) string {
-		fill := inner + 2 - ansi.StringWidth(label)
-		if fill < 1 {
-			label, fill = "", inner+2
+	// edge is a top or bottom border with a label on the left (already
+	// styled) and one on the right, each a dash in from the corner. A label
+	// that doesn't fit is left out, the right one first.
+	edge := func(left, right, lab, rlab string) string {
+		total := inner + 2
+		lw, rw := ansi.StringWidth(lab), ansi.StringWidth(rlab)
+		if lw+rw+2 > total {
+			rlab, rw = "", 0
 		}
-		return borderStyle.Render(left+strings.Repeat("─", fill-min(fill, 1))) + positionStyle.Render(label) +
-			borderStyle.Render(strings.Repeat("─", min(fill, 1))+right)
+		if lw+1 > total {
+			lab, lw = "", 0
+		}
+		lead, trail := min(lw, 1), min(rw, 1)
+		mid := total - lw - rw - lead - trail
+		return borderStyle.Render(left+strings.Repeat("─", lead)) + lab + borderStyle.Render(strings.Repeat("─", mid)) +
+			positionStyle.Render(rlab) + borderStyle.Render(strings.Repeat("─", trail)+right)
 	}
 	plain := func(s string) string { return bar + " " + cell(s, inner) + " " + bar }
 
 	out := []string{
-		edge("╭", "╮", m.versionLabel()),
+		edge("╭", "╮", m.tabs(), m.versionLabel()),
 		bar + " " + headerStyle.Render(cell("  "+line(headers), inner)) + " " + bar,
 		borderStyle.Render("├" + strings.Repeat("─", inner+2) + "┤"),
 	}
@@ -681,7 +841,10 @@ func (m model) table() string {
 	if n := m.visibleRows(); n > 0 && len(rows) > n {
 		start, end = m.offset, min(m.offset+n, len(rows))
 	}
-	if len(rows) == 0 {
+	switch {
+	case m.rowCount() == 0 && m.page == storePage:
+		out = append(out, plain(dimStyle.Render("  no secret stores configured")))
+	case len(rows) == 0:
 		out = append(out, plain(dimStyle.Render("  no matches")))
 	}
 	for i := start; i < end; i++ {
@@ -701,20 +864,30 @@ func (m model) table() string {
 	if len(rows) > 0 {
 		label = fmt.Sprintf(" %d/%d ", m.cursor+1, len(rows))
 	}
-	out = append(out, edge("╰", "╯", label))
+	out = append(out, edge("╰", "╯", "", label))
 	return strings.Join(out, "\n")
 }
 
 func (m model) shortcuts() string {
 	type sc struct{ key, desc string }
 	var list []sc
-	switch {
-	case m.searching:
+	if m.searching {
 		list = []sc{{"type", "to filter"}, {"↑/↓", "move"}, {"enter", "done"}, {"esc", "clear filter"}}
-	case m.query != "":
-		list = []sc{{"j", "down"}, {"k", "up"}, {"/", "filter"}, {"y", "view config"}, {"enter", "select"}, {"esc", "clear filter"}, {"q", "quit"}}
-	default:
-		list = []sc{{"j", "down"}, {"k", "up"}, {"/", "filter"}, {"y", "view config"}, {"enter", "select"}, {"q", "quit"}}
+	} else {
+		list = []sc{{"j", "down"}, {"k", "up"}, {"/", "filter"}, {"y", "view config"}}
+		if m.page == dbPage {
+			list = append(list, sc{"enter", "select"})
+		}
+		if m.query != "" {
+			list = append(list, sc{"esc", "clear filter"})
+		}
+		// Tab and the page it shows.
+		if m.page == dbPage {
+			list = append(list, sc{"tab", "stores"})
+		} else {
+			list = append(list, sc{"tab", "databases"})
+		}
+		list = append(list, sc{"q", "quit"})
 	}
 	parts := make([]string, len(list))
 	for i, s := range list {
@@ -724,10 +897,12 @@ func (m model) shortcuts() string {
 }
 
 // Pick shows the picker on tty and returns the chosen alias, or
-// ErrCancelled. version is shown in the header. It returns after the
-// terminal is restored. items must not be empty.
-func Pick(items []Item, version string, tty *os.File) (string, error) {
+// ErrCancelled. stores are listed on the stores screen; version is shown in
+// the header. It returns after the terminal is restored. items must not be
+// empty.
+func Pick(items []Item, stores []Store, version string, tty *os.File) (string, error) {
 	m := newModel(items)
+	m.stores = stores
 	m.version = version
 	p := tea.NewProgram(m, tea.WithInput(tty), tea.WithOutput(tty))
 	final, err := p.Run()
