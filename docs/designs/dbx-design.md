@@ -12,9 +12,9 @@
 
 dbx is a command-line tool, written in Go, for one developer on their own machine. The developer lists the databases they use in a TOML file. Each entry has a short alias, the database family, the hosts, and references that say where the username and password are kept in a secret store. The file holds no secrets.
 
-`dbx connect <alias>` reads the credentials from the secret store. It then replaces its own process with the database's native client, `psql` or `clickhouse-client`, and passes the password in that client's environment. From there the developer works in the client as they normally would.
+`dbx connect <alias>` reads the credentials from the secret store. It then replaces its own process with the database's native client, `psql`, `clickhouse-client` or `mongosh`, and passes the password in that client's environment. From there the developer works in the client as they normally would.
 
-The first version supports PostgreSQL and ClickHouse, and two secret stores: HashiCorp Vault (KV) and `pass`. When dbx runs inside the Rex terminal and the config allows it, dbx opens the client in a new Rex block instead of the current terminal.
+dbx supports PostgreSQL, ClickHouse and MongoDB (added after the first version), and two secret stores: HashiCorp Vault (KV) and `pass`. When dbx runs inside the Rex terminal and the config allows it, dbx opens the client in a new Rex block instead of the current terminal.
 
 ### Terms
 
@@ -42,7 +42,7 @@ dbx is not justified for someone with one or two databases. A shell alias is che
 
 ### Commands
 
-*   `dbx connect <alias>` opens an interactive session in the native client (`psql` or `clickhouse-client`) for a configured PostgreSQL or ClickHouse database.
+*   `dbx connect <alias>` opens an interactive session in the native client (`psql`, `clickhouse-client` or `mongosh`) for a configured PostgreSQL, ClickHouse or MongoDB database.
     *   `dbx connect --dry-run <alias>` prints what `connect` would run, with references in place of secrets. It never contacts a secret store.
 *   `dbx` with no arguments opens a picker (bubbletea). Choosing an entry runs the same connect path.
     *   The picker appears only when stdin and stdout are both terminals.
@@ -67,7 +67,7 @@ dbx is not justified for someone with one or two databases. A shell alias is che
     *   the client's command line;
     *   shell history;
     *   any dbx output: terminal, log file, `info`, `list`, `--dry-run`, or error messages.
-*   The client's environment is built explicitly. Every variable for that database family (`PG*` or `CLICKHOUSE_*`) and every `VAULT_*` variable is removed before dbx adds its own. A stale password exported in the shell can't reach the wrong server, and the Vault token never reaches the client. (A password file such as `~/.pgpass` or a ClickHouse `config.xml` still can; see Open Questions and Risks.)
+*   The client's environment is built explicitly. Every variable for that database family (`PG*`, `CLICKHOUSE_*` or `DBX_MONGO_*`) and every `VAULT_*` variable is removed before dbx adds its own. A stale password exported in the shell can't reach the wrong server, and the Vault token never reaches the client. (A password file such as `~/.pgpass` or a ClickHouse `config.xml` still can; see Open Questions and Risks.)
 *   Other non-root users on the machine can't read the password. On Linux, `/proc/<pid>/environ` is readable only by the process's owner and root. On macOS, the kernel returns another process's environment only to the same user or root.
 
 ### Config and diagnostics
@@ -243,7 +243,7 @@ What each package does:
 *   **`internal/problem`:** the `Problem` type (severity, location, message) shared by `backend`, `store`, and `internal/config`. It imports nothing from dbx, so there's no import cycle.
 *   **`internal/secret`:** a `Value` type holding a secret. Its `String`, `GoString`, `Format`, and `MarshalJSON` methods all return `[redacted]`. Only `Reveal()` returns the real text, and only `internal/launch` calls it, when building the environment.
 *   **`internal/exitcode`:** exit-code constants, plus an error type that carries a code.
-*   **`backend`, `backend/postgres`, `backend/clickhouse`, `backend/all`:** the family interface, its registry, and the two families.
+*   **`backend`, `backend/postgres`, `backend/clickhouse`, `backend/mongodb`, `backend/all`:** the family interface, its registry, and the three families.
 *   **`store`, `store/vault`, `store/pass`, `store/all`:** the store interface, its registry, and the two stores.
 
 ### Interfaces (pseudocode)
@@ -251,7 +251,7 @@ What each package does:
 ```go
 // package backend
 type Backend interface {
-    Name() string                                   // "postgres", "clickhouse"
+    Name() string                                   // "postgres", "clickhouse", "mongodb"
     // Decode reads the family-specific fields of one [db.<alias>] table.
     // Common fields (family, tags, username, password) are decoded by the core.
     Decode(alias string, raw toml.Primitive, md toml.MetaData, dc DecodeContext) (Entry, []problem.Problem)
@@ -388,7 +388,15 @@ password = "myPass://work/clickhouse/analytics"
 family = "postgres"
 hosts = ["localhost:5432"]
 username = "postgres"                  # no password: PostgreSQL "trust" auth
+
+[db.orders]
+family = "mongodb"
+url = "mongodb://db1:27017,db2:27017/orders?replicaSet=rs0&authSource=admin"   # or mongodb+srv://
+username = "myVault://db/orders#username"
+password = "myVault://db/orders#password"
 ```
+
+A MongoDB entry takes `url` instead of `hosts` and `params`: a `mongodb://` or `mongodb+srv://` connection string with the hosts, an optional database and the options. dbx tells the two forms apart by the scheme. The URL may not hold a username or password, or an option whose value is a secret (`tlsCertificateKeyFilePassword`, `sslPEMKeyPassword`, or `AWS_SESSION_TOKEN` in `authMechanismProperties`); each is a config error. `database` may name the database when the URL doesn't; naming it in both is an error. `username` and `password` are both set or both left out, because mongosh can't ask for a password when dbx starts it.
 
 How a config is validated (all problems are collected; any error rejects the file):
 
@@ -436,23 +444,23 @@ The picker (`dbx` with no arguments) runs before step 2. It returns an alias and
 
 ### Per-family table
 
-| | PostgreSQL | ClickHouse |
-| :--- | :--- | :--- |
-| **Binary candidates** | `psql` | `clickhouse-client`; then `clickhouse` with leading argument `client` (multi-call binary, `argv[0]` = `clickhouse`) |
-| **`argv[0]`** | the name found on PATH | the name found on PATH |
-| **Password** | `PGPASSWORD` in the environment | `CLICKHOUSE_PASSWORD` in the environment |
-| **Username** | `PGUSER` in the environment (P13) | `CLICKHOUSE_USER` in the environment (P13; support to verify) |
-| **Owned variables (removed before exec)** | every variable whose name starts with `PG` | every variable whose name starts with `CLICKHOUSE_` |
-| **Hosts** | all, as matching `host='h1,h2'` and `port='p1,p2'` lists in one connection string | the first host only, as `--host`, plus `--port` when the config gives one; warning if more than one host |
-| **Default port** | 5432, written into the connection string | none passed: the client picks 9000, or 9440 with `secure` |
-| **IPv6** | `[::1]:5432` in config becomes `host='::1'` | `[::1]:9000` in config becomes `--host ::1` |
-| **Database** | `dbname='<database>'` in the connection string; omitted means the client default (the username) | `--database <database>`; omitted means the client default (`default`) |
-| **`params`** | added to the connection string as `key='value'`; values are strings or integers | `--key=value` for strings and integers; `true` becomes `--key`; `false` is dropped |
-| **`params` names (both families, config error)** | not empty, and no whitespace, `=` or NUL: a key such as `"host=evil sslmode"` would otherwise add a field to the connection string, and the problem names the key | same rule |
-| **Quoting** | every connection-string field, including `host`, `port`, and `dbname`, is written as `key='value'`, with `\` and `'` escaped, so a value can't add another field | not needed: each value is its own argv element |
-| **Reserved `params` keys (config error)** | `password`, `passfile`, `user`, `host`, `hostaddr`, `port`, `dbname`, `service` | `password`, `user`, `host`, `port`, `database`, `config-file`, `config`, `ask-password`, `connection` (`-` and `_` treated as the same) |
-| **Client config check** | none | before exec, dbx finds the config file `clickhouse-client` will load: `--config-file`/`-C` from the passthrough arguments, else the first of `./clickhouse-client`, `$XDG_CONFIG_HOME/clickhouse/config` (default `~/.config/clickhouse/config`), `~/.clickhouse-client/config` and `/etc/clickhouse-client/config`, each as `.xml`, `.yaml` or `.yml`; then the `.xml`, `.conf`, `.yaml` and `.yml` files merged from `<name>.d/` and `conf.d/` beside it (not dotfiles). For each file that sets a top-level `user` (when dbx passes a username), `password` or `ssh_key_file` (when dbx passes a password), or one of those in the `connections_credentials` entry named after the host or the `--connection` name, it warns: "<file> sets <key>; clickhouse-client uses it instead of the <username or password> dbx provides". dbx still runs the client. A file that doesn't parse is skipped. dbx can't override the file: the only other way to pass the password is argv. Implemented as the optional `backend.Preflighter` interface, which `Launch` calls with the client's environment and working directory. |
-| **How the arguments are built** | `psql -d '<connection string>' <passthrough…>` | `clickhouse-client --host H [--port P] [--database D] <params…> <passthrough…>` |
+| | PostgreSQL | ClickHouse | MongoDB |
+| :--- | :--- | :--- | :--- |
+| **Binary candidates** | `psql` | `clickhouse-client`; then `clickhouse` with leading argument `client` (multi-call binary, `argv[0]` = `clickhouse`) | `mongosh` |
+| **`argv[0]`** | the name found on PATH | the name found on PATH | the name found on PATH |
+| **Password** | `PGPASSWORD` in the environment | `CLICKHOUSE_PASSWORD` in the environment | `DBX_MONGO_PASSWORD` in the environment, read by dbx's startup script: mongosh reads no password variable of its own |
+| **Username** | `PGUSER` in the environment (P13) | `CLICKHOUSE_USER` in the environment (P13; support to verify) | `DBX_MONGO_USER` in the environment, read by the same script |
+| **Owned variables (removed before exec)** | every variable whose name starts with `PG` | every variable whose name starts with `CLICKHOUSE_` | every variable whose name starts with `DBX_MONGO_`; mongosh's own `MONGODB_*` variables (proxy settings) are kept |
+| **Hosts** | all, as matching `host='h1,h2'` and `port='p1,p2'` lists in one connection string | the first host only, as `--host`, plus `--port` when the config gives one; warning if more than one host | all, from `url`: `mongodb://h1:p1,h2:p2`, or one name and no port for `mongodb+srv://`; `hosts` isn't accepted |
+| **Default port** | 5432, written into the connection string | none passed: the client picks 9000, or 9440 with `secure` | none written: mongosh uses 27017 |
+| **IPv6** | `[::1]:5432` in config becomes `host='::1'` | `[::1]:9000` in config becomes `--host ::1` | `[::1]:27017` in `url`, kept as written; an IPv6 address without brackets is a config error |
+| **Database** | `dbname='<database>'` in the connection string; omitted means the client default (the username) | `--database <database>`; omitted means the client default (`default`) | the URL's path, or `database` when the URL names none; omitted means the client default (`test`) |
+| **`params`** | added to the connection string as `key='value'`; values are strings or integers | `--key=value` for strings and integers; `true` becomes `--key`; `false` is dropped | not accepted: options go in the URL after `?` |
+| **`params` names (both families, config error)** | not empty, and no whitespace, `=` or NUL: a key such as `"host=evil sslmode"` would otherwise add a field to the connection string, and the problem names the key | same rule | no `params` |
+| **Quoting** | every connection-string field, including `host`, `port`, and `dbname`, is written as `key='value'`, with `\` and `'` escaped, so a value can't add another field | not needed: each value is its own argv element | not needed: the URL is one environment value, and the password goes to `connect()` as its own argument, never into the URL |
+| **Reserved `params` keys (config error)** | `password`, `passfile`, `user`, `host`, `hostaddr`, `port`, `dbname`, `service` | `password`, `user`, `host`, `port`, `database`, `config-file`, `config`, `ask-password`, `connection` (`-` and `_` treated as the same) | no `params`; instead, a username, password or secret-holding option in `url` is a config error |
+| **Client config check** | none | before exec, dbx finds the config file `clickhouse-client` will load: `--config-file`/`-C` from the passthrough arguments, else the first of `./clickhouse-client`, `$XDG_CONFIG_HOME/clickhouse/config` (default `~/.config/clickhouse/config`), `~/.clickhouse-client/config` and `/etc/clickhouse-client/config`, each as `.xml`, `.yaml` or `.yml`; then the `.xml`, `.conf`, `.yaml` and `.yml` files merged from `<name>.d/` and `conf.d/` beside it (not dotfiles). For each file that sets a top-level `user` (when dbx passes a username), `password` or `ssh_key_file` (when dbx passes a password), or one of those in the `connections_credentials` entry named after the host or the `--connection` name, it warns: "<file> sets <key>; clickhouse-client uses it instead of the <username or password> dbx provides". dbx still runs the client. A file that doesn't parse is skipped. dbx can't override the file: the only other way to pass the password is argv. Implemented as the optional `backend.Preflighter` interface, which `Launch` calls with the client's environment and working directory. | none. mongosh skips `~/.mongoshrc.js` when given `--eval`, so the script loads it after connecting; an error in it is printed and the shell still starts |
+| **How the arguments are built** | `psql -d '<connection string>' <passthrough…>` | `clickhouse-client --host H [--port P] [--database D] <params…> <passthrough…>` | `mongosh --nodb --norc --shell --eval '<startup script>' <passthrough…>`, with `DBX_MONGO_URL=<url>` in the environment |
 
 Removing every `PG*` or `CLICKHOUSE_*` variable means connection settings come only from the config. A setting the user used to export, such as `PGSSLROOTCERT`, goes in `params` instead (`sslrootcert`). `PSQLRC`, `PSQL_HISTORY`, and `PAGER` don't start with `PG`, so they're kept.
 
@@ -473,6 +481,16 @@ Worked example, ClickHouse (`analytics`):
 argv: clickhouse-client --host ch.internal --port 9000
 env:  <inherited, minus CLICKHOUSE_* and VAULT_*> + CLICKHOUSE_USER=readonly + CLICKHOUSE_PASSWORD=<from pass>
 ```
+
+Worked example, MongoDB (`orders`):
+
+```text
+argv: mongosh --nodb --norc --shell --eval '<startup script>'
+env:  <inherited, minus DBX_MONGO_* and VAULT_*> + DBX_MONGO_URL=mongodb://db1:27017,db2:27017/orders?replicaSet=rs0&authSource=admin
+      + DBX_MONGO_USER=<from Vault> + DBX_MONGO_PASSWORD=<from Vault>
+```
+
+mongosh reads no password, username or connection string from its environment, and each of its ways to take a password (`--password`, a password in the connection string) puts it in argv. So dbx starts mongosh with no connection (`--nodb`) and a fixed startup script (`--eval`), and keeps the interactive prompt (`--shell`). The script is the same for every entry and holds no values. It runs `db = connect(DBX_MONGO_URL, DBX_MONGO_USER, DBX_MONGO_PASSWORD)`, or `connect(DBX_MONGO_URL)` without credentials, so the password is an argument of its own and never part of a URL. It then deletes the three variables from `process.env`, so programs started from the shell don't inherit them, and loads `~/.mongoshrc.js` if it exists. As with `PGPASSWORD`, the password stays in the process's initial environment, which only the same user and root can read. mongosh also sets its process title to `mongosh`, so `ps` shows no arguments at all. A failed login ends mongosh with exit code 1. Checked with mongosh 2.14 against MongoDB 8.
 
 ### Secret stores
 
@@ -681,6 +699,12 @@ Alternatives rejected during the brainstorm and RFC come from the RFC's "Alterna
 *   **Pros:** one argument covers several hosts, the database, and options.
 *   **Cons:** puts the password in the client's command line, which `ps` and Rex's restart records can read.
 *   **Reason for Rejection:** Rejected by author: it breaks the [threat model](dbx.md#threat-model), which keeps the password out of command lines.
+
+#### Passing the MongoDB password on mongosh's command line (`--password`, or `mongodb://user:pass@host`)
+
+*   **Pros:** mongosh's documented way to log in; no startup script.
+*   **Cons:** puts the password in the client's command line, which `ps` and Rex's restart records can read.
+*   **Reason for Rejection:** Rejected by author: it breaks the threat model, which keeps the password out of command lines. The `--eval` startup script reads it from the environment instead.
 
 #### Clearing `PGPASSWORD` inside `psql` with a dbx-owned `PSQLRC` file
 
@@ -1091,11 +1115,21 @@ Each phase ends with `go build ./... && go test ./...` passing.
         *   `ask_password` is rejected the same as `ask-password`.
     *   **No credentials in `Args`.**
 
+#### 14a. `backend/mongodb/mongodb.go` and `backend/mongodb/mongodb_test.go` (Create, after the first version)
+
+*   **Type / Scope:** the MongoDB family and its unit tests.
+*   **Proposed Changes:**
+    *   `init()` registers it under the name `mongodb`. `Keys()` is `url`, `database`; `Candidates()` is `[{mongosh}]`; `OwnedPrefixes()` is `["DBX_MONGO_"]`.
+    *   **`Decode`:** `url` is required and parsed as `scheme://host[:port][,host[:port]...][/[database]][?options]`, with scheme `mongodb` or `mongodb+srv` (one host, no port). It rejects user information, an unbracketed IPv6 address, more than one path segment, options that don't parse, and the secret-holding options in the per-family table. `database` is allowed only when the URL names none. `username` without `password`, or the reverse, is a problem.
+    *   **`Command`:** `--nodb --norc --shell --eval <Script> <passthrough…>`; `DBX_MONGO_URL` is the URL rebuilt without credentials, plus `DBX_MONGO_USER` and `DBX_MONGO_PASSWORD` when set. `Script` is a one-line constant.
+    *   **Tests:** URL parsing and rebuilding (replica sets, `mongodb+srv`, IPv6, a separate `database`), every Decode problem, no URL or credential in `Args`, and the script reading and deleting each variable under the owned prefix.
+*   `internal/config/show.go` also replaces the user information in any `url` value with `[redacted]`, cutting at the last `@`, so `config show` and the picker's popup hide a password a user put in a MongoDB URL by mistake.
+
 #### 15. `backend/all/all.go` and `backend/all/all_test.go` (Create)
 
 *   **Type / Scope:** registration bundle and its test.
 *   **Proposed Changes:**
-    *   `all.go` imports `backend/postgres` and `backend/clickhouse` only for their side effects.
+    *   `all.go` imports `backend/postgres`, `backend/clickhouse` and `backend/mongodb` only for their side effects.
     *   The test reads the subdirectories of `backend/` (excluding `all`) and checks that `backend.Names()` equals that set.
 
 #### 16. `store/store.go` (Create)

@@ -206,7 +206,7 @@ family = "mysql"
 hosts = ["h"]
 `, nil,
 		`secretStore.s.kind: unknown kind "keychain"; one of: pass, vault`,
-		`db.x.family: unknown family "mysql"; one of: clickhouse, postgres`)
+		`db.x.family: unknown family "mysql"; one of: clickhouse, mongodb, postgres`)
 	for _, p := range probs {
 		if strings.Contains(p.Where, "hosts") {
 			t.Errorf("family keys checked for an unknown family: %+v", p)

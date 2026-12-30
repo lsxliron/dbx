@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	_ "github.com/lsxliron/dbx/backend/all"
+	"github.com/lsxliron/dbx/backend/mongodb"
 	"github.com/lsxliron/dbx/internal/config"
 	"github.com/lsxliron/dbx/internal/exitcode"
 	"github.com/lsxliron/dbx/internal/launch"
@@ -110,8 +111,8 @@ func (h *harness) run(args ...string) int {
 		Exists: func(p string) bool { _, err := os.Stat(p); return err == nil },
 		Launcher: launch.Launcher{
 			LookPath: func(name string) (string, error) {
-				if name == "psql" {
-					return "/usr/bin/psql", nil
+				if name == "psql" || name == "mongosh" {
+					return "/usr/bin/" + name, nil
 				}
 				return "", exec.ErrNotFound
 			},
@@ -444,6 +445,58 @@ func TestListAndInfo(t *testing.T) {
 	if !strings.Contains(h.stdout.String(), "PGPASSWORD=<myVault://db/mydb1#password>") || h.execArgv != nil {
 		t.Errorf("dry-run = %q", h.stdout.String())
 	}
+}
+
+// TestConnectMongoDB checks a MongoDB entry runs mongosh with the fixed
+// startup script, and the URL and credentials go only in its environment.
+func TestConnectMongoDB(t *testing.T) {
+	text := goodConfig + `
+[db.mongo]
+family = "mongodb"
+url = "mongodb://localhost:27017,localhost:27018/app?replicaSet=rs0"
+
+[db.mongoAuth]
+family = "mongodb"
+url = "mongodb+srv://cluster0.example.net/?authSource=admin"
+username = "myVault://db/mongo#username"
+password = "myVault://db/mongo#password"
+`
+	h := newHarness(t, text)
+	h.env["DBX_MONGO_PASSWORD"] = "stale"
+	h.expect(0, "connect", "mongo", "--", "--quiet")
+	if want := []string{"mongosh", "--nodb", "--norc", "--shell", "--eval", mongodb.Script, "--quiet"}; !reflect.DeepEqual(h.execArgv, want) {
+		t.Errorf("argv = %q", h.execArgv)
+	}
+	var mongoEnv []string
+	for _, kv := range h.execEnv {
+		if strings.HasPrefix(kv, "DBX_MONGO_") {
+			mongoEnv = append(mongoEnv, kv)
+		}
+	}
+	if want := []string{"DBX_MONGO_URL=mongodb://localhost:27017,localhost:27018/app?replicaSet=rs0"}; !reflect.DeepEqual(mongoEnv, want) {
+		t.Errorf("DBX_MONGO_* = %q, want %q", mongoEnv, want)
+	}
+	if !strings.Contains(h.stderr.String(), "dbx: connecting to mongo (mongodb, localhost:27017)...") {
+		t.Errorf("stderr = %q", h.stderr.String())
+	}
+
+	h.expect(0, "connect", "--dry-run", "mongoAuth")
+	out := h.stdout.String()
+	for _, s := range []string{
+		"DBX_MONGO_PASSWORD=<myVault://db/mongo#password>",
+		"DBX_MONGO_USER=<myVault://db/mongo#username>",
+		"DBX_MONGO_URL=mongodb+srv://cluster0.example.net/?authSource=admin",
+		"DBX_MONGO_*",
+	} {
+		if !strings.Contains(out, s) {
+			t.Errorf("dry-run lacks %q:\n%s", s, out)
+		}
+	}
+	h.expect(0, "info", "mongoAuth")
+	if !strings.Contains(h.stdout.String(), "cluster0.example.net") {
+		t.Errorf("info = %q", h.stdout.String())
+	}
+	h.expect(0, "config", "check")
 }
 
 func TestCompletion(t *testing.T) {

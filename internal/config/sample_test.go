@@ -103,12 +103,24 @@ func TestSampleCoversEveryKey(t *testing.T) {
 	need("log", table("log"), logKeys)
 	need("rex", table("rex"), rexKeys)
 
-	db := table("db", "local")
-	need("db.local", db, dbKeys)
+	need("db.local", table("db", "local"), dbKeys)
+	// A database of every family, with all its keys.
 	for _, f := range backend.Names() {
 		b, _ := backend.Lookup(f)
-		need("db.local ("+f+")", db, b.Keys())
+		found := false
+		for alias, v := range table("db") {
+			if m, _ := v.(map[string]any); m["family"] == f {
+				found = true
+				need("db."+alias, m, b.Keys())
+			}
+		}
+		if !found && f != "clickhouse" {
+			t.Errorf("the sample has no %s database", f)
+		}
 	}
+	// ClickHouse takes the same keys as PostgreSQL: db.local shows them.
+	ch, _ := backend.Lookup("clickhouse")
+	need("db.local (clickhouse)", table("db", "local"), ch.Keys())
 	// A store of every kind, with all its keys.
 	for _, kind := range store.Names() {
 		st, _ := store.Lookup(kind)
