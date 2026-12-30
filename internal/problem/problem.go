@@ -19,6 +19,10 @@ type Problem struct {
 	Where    string // dotted path, such as "db.mydb1.password"
 	Msg      string
 	File     string // the config file it is in; "" means the main file
+	// CheckOnly marks a warning that only 'dbx config check' reports:
+	// advice about a setup that is allowed, which other commands don't
+	// repeat on every run.
+	CheckOnly bool
 }
 
 // Errorf builds an error-severity problem.

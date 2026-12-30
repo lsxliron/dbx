@@ -270,7 +270,7 @@ password = "bad name://`+marker+`"
 	mustFail(t, "[db.x]\nfamily = \"postgres\"\nhosts = [\"h\"]\nusername = 5", nil, "db.x.username: must be a string")
 }
 
-func TestSharedVaultAddress(t *testing.T) {
+func TestVaultServers(t *testing.T) {
 	two := func(a, b string) string {
 		return `
 [secretStore.a]
@@ -283,15 +283,31 @@ url = "` + b + `"
 mountPath = "kv"
 `
 	}
-	mustFail(t, two("http://one:8200", "http://two:8200"), nil, "secretStore.b: uses Vault address http://two:8200 but secretStore.a uses http://one:8200")
+	// Different servers load, with one check-only warning listing them.
+	cfg := mustLoad(t, two("http://one:8200", "http://two:8200"), nil)
+	if len(cfg.Stores) != 2 || len(cfg.Warnings) != 1 {
+		t.Fatalf("stores %v, warnings %v", cfg.Stores, cfg.Warnings)
+	}
+	w := cfg.Warnings[0]
+	if !w.CheckOnly || w.Where != "secretStore.b" || !strings.Contains(w.Msg, "Vault stores use 2 servers (a: http://one:8200, b: http://two:8200)") || !strings.Contains(w.Msg, "Make sure it is valid on the server") {
+		t.Errorf("warning = %+v", w)
+	}
+	// Three stores on two servers: still one warning.
+	three := two("http://one:8200", "http://two:8200") + "[secretStore.c]\nkind = \"vault\"\nurl = \"http://ONE:8200/\"\nmountPath = \"x\"\n"
+	if cfg := mustLoad(t, three, nil); len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0].Msg, "2 servers (a: http://one:8200, b: http://two:8200, c: http://ONE:8200/)") {
+		t.Errorf("three stores: %v", cfg.Warnings)
+	}
+	// The same server spelled differently is one server.
 	for _, pair := range [][2]string{
 		{"http://vault:8200", "HTTP://VAULT:8200/"},
 		{"https://vault", "https://vault:443"},
 	} {
-		mustLoad(t, two(pair[0], pair[1]), nil)
+		if cfg := mustLoad(t, two(pair[0], pair[1]), nil); len(cfg.Warnings) != 0 {
+			t.Errorf("%v: warnings %v", pair, cfg.Warnings)
+		}
 	}
 	// url falls back to VAULT_ADDR.
-	cfg := mustLoad(t, "[secretStore.a]\nkind = \"vault\"\nmountPath = \"secret\"", map[string]string{"VAULT_ADDR": "http://env:8200"})
+	cfg = mustLoad(t, "[secretStore.a]\nkind = \"vault\"\nmountPath = \"secret\"", map[string]string{"VAULT_ADDR": "http://env:8200"})
 	if cfg.Stores["a"].Location() != "http://env:8200" {
 		t.Errorf("location = %q", cfg.Stores["a"].Location())
 	}

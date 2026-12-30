@@ -257,6 +257,30 @@ func TestConfigCheckUsesLogSettings(t *testing.T) {
 
 // TestConfigShowUsesLogSettings is TestConfigCheckUsesLogSettings for
 // config show, which also shows configs that don't load.
+// TestVaultServersWarnOnlyInCheck checks Vault stores on different servers
+// are allowed: config check warns and exits 0, and other commands don't
+// repeat the warning.
+func TestVaultServersWarnOnlyInCheck(t *testing.T) {
+	text := goodConfig + `
+[secretStore.otherVault]
+kind = "vault"
+url = "http://127.0.0.2:1"
+mountPath = "secret"
+`
+	h := newHarness(t, text)
+	h.expect(0, "config", "check")
+	if out := h.stdout.String(); !strings.Contains(out, "secretStore.otherVault: warning: Vault stores use 2 servers") {
+		t.Errorf("config check = %q", out)
+	}
+	for _, args := range [][]string{{"list"}, {"connect", "localdev"}, {"connect", "--dry-run", "localdev"}} {
+		h = newHarness(t, text)
+		h.expect(0, args...)
+		if strings.Contains(h.stderr.String()+h.stdout.String(), "servers") {
+			t.Errorf("%v repeats the warning: %q", args, h.stderr.String())
+		}
+	}
+}
+
 func TestConfigShowUsesLogSettings(t *testing.T) {
 	custom := filepath.Join(t.TempDir(), "custom.log")
 	h := newHarness(t, "[log]\nfile = \""+custom+"\"\n"+goodConfig)

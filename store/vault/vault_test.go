@@ -427,7 +427,7 @@ func TestNormalizeAddr(t *testing.T) {
 
 func TestDecode(t *testing.T) {
 	in, probs := decode(t, `mountPath = "secret"`, map[string]string{"VAULT_ADDR": "http://env:8200"})
-	if len(probs) != 0 || in.Location() != "http://env:8200" || in.SharedAddress() != "http://env:8200" {
+	if len(probs) != 0 || in.Location() != "http://env:8200" || in.ServerAddress() != "http://env:8200" {
 		t.Errorf("VAULT_ADDR fallback: %+v %q", probs, in.Location())
 	}
 	bad := []struct{ body, msg string }{

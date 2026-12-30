@@ -102,6 +102,7 @@ Global flags: `--config <file>`, `--verbose` (debug messages).
 ## Vault
 
 - **Token:** `VAULT_TOKEN`, else the token from `vault login` (the configured token helper, or `~/.vault-token`). If that saved token was issued for a different `VAULT_ADDR` than the store's address, dbx refuses it rather than send it to the wrong server. It also refuses when `VAULT_ADDR` is set but isn't an `http://` or `https://` URL, since it can't tell which server the token is for.
+- **Several servers:** Vault stores may use different servers. dbx has one Vault token and sends it to whichever store an entry uses, so make sure the token you're logged in with is for that store's server. `dbx config check` warns when stores use more than one server; a token saved by `vault login` is still refused when `VAULT_ADDR` names a different server than the store's.
 
 Everything dbx prints, on stdout and stderr, is also appended to a log file: `[log] file`, else `$XDG_STATE_HOME/dbx.log`, else `~/.local/state/dbx.log`. Each line is `<RFC 3339 time> <stdout|stderr> <text>`, without colours. The file gets the same level as the terminal (`[log] level`, or debug with `--verbose`). It isn't rotated. The picker and the client's own output aren't recorded. If the file can't be written, dbx warns once and carries on.
 

@@ -112,7 +112,7 @@ func NormalizeAddr(s string) (string, error) {
 func (in *Instance) Name() string          { return in.name }
 func (in *Instance) Kind() string          { return "vault" }
 func (in *Instance) Location() string      { return in.addr }
-func (in *Instance) SharedAddress() string { return in.normAddr }
+func (in *Instance) ServerAddress() string { return in.normAddr }
 
 type vaultRef struct{ store, path, field string }
 

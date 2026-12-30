@@ -92,7 +92,7 @@ dbx is not justified for someone with one or two databases. A shell alias is che
 *   **MySQL and MariaDB.** The `mysql` client has no non-deprecated password environment variable, and the alternative is a temporary file.
 *   **A login flow inside dbx.** Users run `vault login` themselves (LDAP, OIDC, or any method). dbx reuses the token.
 *   **Dynamic or expiring Vault credentials** (Vault's database secrets engine). The store interface leaves room for them later.
-*   **More than one Vault server.** All Vault stores share one token and one address.
+*   **A token per Vault server.** Vault stores may use different servers, but dbx has one Vault token and sends it to whichever store an entry uses; getting a token for the right server is up to the user.
 *   **Old ClickHouse clients** that don't read `CLICKHOUSE_PASSWORD`. dbx doesn't check the client version.
 *   **Layered config files.** Imports only add files: an alias or store defined twice is an error, and nothing overrides anything.
 *   **Translating `params`** into a common vocabulary. Each family's `params` use that client's own option names.
@@ -290,7 +290,7 @@ type Instance interface {
 }
 type Ref interface { Key() RefKey; String() string } // String() is the reference text, safe to print
 type RefKey struct { Store, Path, Field string }    // unique across stores
-// Vault instances also implement interface{ SharedAddress() string }, used by the single-address check (P2).
+// Vault instances also implement store.ServerAddresser (ServerAddress() string), used to warn when stores use different servers.
 var ErrAuth, ErrNotFound, ErrUnavailable error     // wrapped by stores; mapped to exit codes by the core
 func Register(s Store)              // called from each store's init(); panics on a duplicate kind
 func Lookup(kind string) (Store, bool)
@@ -395,7 +395,7 @@ How a config is validated (all problems are collected; any error rejects the fil
 1. **Parse** the TOML. A syntax error is reported as its line and column and a generic description, such as "invalid value". The library's own message isn't printed, because it can quote the offending text, which may be a pasted password.
 2. **Check key spelling.** Every key in `md.Keys()` is compared, case-sensitively, with the keys defined for its table: the core's keys, plus the family's or store kind's `Keys()`. `params.*` subkeys aren't checked, because they use the client's own names. `BurntSushi/toml` matches struct fields case-insensitively, so this check is dbx's own. An unknown or wrongly cased key is an error that names the table, the key, and the nearest valid key (edit distance of 2 or less).
 3. **Validate the top-level tables:** `log.level` and the `rex` values, for example `ratio` must be strictly between 0 and 1.
-4. **Validate stores.** Each `[secretStore.*]` is decoded by its kind's `Decode`. An unknown `kind` is an error that lists the registered kinds. All Vault stores must resolve to the same address (P2, the single-token rule). Addresses are compared after parsing: scheme and host lowercased, a trailing `/` dropped, and the default port filled in. Hostnames aren't resolved.
+4. **Validate stores.** Each `[secretStore.*]` is decoded by its kind's `Decode`. An unknown `kind` is an error that lists the registered kinds. When Vault stores resolve to more than one address, `config check` warns, once, listing each Vault store and its address, that dbx sends the same token (`VAULT_TOKEN`, or the one `vault login` saved) to each, and that having a token valid on the right server is the user's responsibility. The warning is check-only (`Problem.CheckOnly`): other commands don't repeat it. Addresses are compared after parsing: scheme and host lowercased, a trailing `/` dropped, and the default port filled in. Hostnames aren't resolved.
 5. **Validate entries.** For each `[db.*]`:
    *   **Family:** must be registered.
    *   **Family fields:** the backend decodes them.
@@ -628,7 +628,7 @@ Exit 130 follows the shell convention for Ctrl-C. A script can't tell a cancelle
 | The inner dbx fails in a new Rex block | UX | The error is unseen if the block closes | `--pause-on-error` waits for Enter (CUJ 7). The error also goes to the log file. | Never |
 | The log file can't be written, or grows without bound | Operations | Missing log lines; disk use | A warning, not a failure. A few lines per command at `info`, more at `debug`. | The file passes 10 MB |
 | logrus is in maintenance mode | Maintenance | No new features; fixes may be slow | Logging stays behind `internal/logging`, so swapping to `log/slog` touches one package. | A logrus bug or security fix goes unfixed |
-| Scale limits: one Vault server, only the first ClickHouse host, no cap on the number of entries | Scalability | Users with several Vault servers or ClickHouse failover aren't served | Non-Goals and Future Improvements. A config of a few hundred entries needs nothing special. | A real user needs more than one Vault server |
+| Scale limits: one Vault token for every Vault server, only the first ClickHouse host, no cap on the number of entries | Scalability | Users with several Vault servers switch tokens themselves (`config check` warns); ClickHouse failover isn't served | Non-Goals and Future Improvements. A config of a few hundred entries needs nothing special. | A real user needs more than one Vault server |
 
 --------------------------------------------------------------------------------
 
@@ -744,7 +744,7 @@ Alternatives rejected during the brainstorm and RFC come from the RFC's "Alterna
 
 *   **Pros:** supports several Vault servers.
 *   **Cons:** more config, and more ways to send a token to the wrong server.
-*   **Reason for Rejection:** Rejected by author: the target user has one Vault server. All Vault stores share one address and one token.
+*   **Reason for Rejection:** Rejected by author: the target user has one Vault server. All Vault stores share one address and one token. Revised by author: stores may now use different servers, with one token for all of them and a `config check` warning, since logging in to the right server is the user's responsibility; a token per store remains rejected.
 
 ### Database families
 
@@ -1117,7 +1117,7 @@ Each phase ends with `go build ./... && go test ./...` passing.
         *   `mountPath` is required and non-empty, with no leading or trailing `/`.
         *   `kvVersion` is optional, and must be 1 or 2.
         *   It resolves the address: `url`, else `dc.Env("VAULT_ADDR")`, else the problem "no Vault address: set url or VAULT_ADDR".
-        *   The instance implements `SharedAddress()`, which returns the normalized address. Normalizing means parsing with `net/url`, lowercasing the scheme and host, adding the default port (80 or 443) if missing, and removing a trailing `/`.
+        *   The instance implements `ServerAddress()`, which returns the normalized address. Normalizing means parsing with `net/url`, lowercasing the scheme and host, adding the default port (80 or 443) if missing, and removing a trailing `/`.
     *   **`Kind()`, `Location()`:** `vault`, and the address.
     *   **`ParseRef`:** `ref.SplitField`, then `ref.CheckPath` and `ref.CheckField`. The field is required.
     *   **`Resolve(ctx, refs)`:**
@@ -1269,7 +1269,7 @@ Each phase ends with `go build ./... && go test ./...` passing.
             *   `rex.placement` must be one of `right`, `below`, `window`;
             *   `rex.ratio` must satisfy 0 < ratio < 1.
         5. **Stores:** decode each store through its kind's `Decode(name, raw, md, dc)`.
-        6. **Single address:** every instance that implements `SharedAddress()` must return the same value, or the problem names both stores (P2).
+        6. **Vault servers:** when instances that implement `ServerAddress()` return more than one value, one check-only warning at the first store on a second server lists every such store and its address. `loadConfig` skips check-only warnings; `config check` prints them, and exits 0 if there are no errors.
         7. **Entries:** decode each entry's common fields, then the family's `Decode`.
         8. **Credentials:** classify `username` and `password` with `ref.IsReference`.
             *   A reference goes through `ref.Split`, a defined store, and that store's `ParseRef`.

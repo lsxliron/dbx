@@ -174,6 +174,9 @@ func (a *app) loadConfig() (*config.Config, error) {
 	}
 	a.log.Configure(cfg.Log.Level, cfg.Log.File, a.verbose)
 	for _, w := range cfg.Warnings {
+		if w.CheckOnly {
+			continue // config check reports it
+		}
 		file := cfg.Path
 		if w.File != "" {
 			file = w.File
