@@ -255,8 +255,6 @@ func TestConfigCheckUsesLogSettings(t *testing.T) {
 	}
 }
 
-// TestConfigShowUsesLogSettings is TestConfigCheckUsesLogSettings for
-// config show, which also shows configs that don't load.
 // TestVaultServersWarnOnlyInCheck checks Vault stores on different servers
 // are allowed: config check warns and exits 0, and other commands don't
 // repeat the warning.
@@ -281,6 +279,8 @@ mountPath = "secret"
 	}
 }
 
+// TestConfigShowUsesLogSettings is TestConfigCheckUsesLogSettings for
+// config show, which also shows configs that don't load.
 func TestConfigShowUsesLogSettings(t *testing.T) {
 	custom := filepath.Join(t.TempDir(), "custom.log")
 	h := newHarness(t, "[log]\nfile = \""+custom+"\"\n"+goodConfig)
