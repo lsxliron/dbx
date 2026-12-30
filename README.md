@@ -1,6 +1,6 @@
 # dbx
 
-dbx connects you to databases by alias. You list your databases in a config file that holds no passwords. `dbx connect <alias>` reads the credentials from a secret store (Vault or `pass`) and opens the database's own client (`psql` or `clickhouse-client`).
+dbx connects you to databases by alias. You list your databases in a config file that holds no passwords. `dbx connect <alias>` reads the credentials from a secret store (Vault or `pass`) and opens the database's own client (`psql`, `clickhouse-client` or `mongosh`).
 
 Running dbx without parameters launches an interactive TUI
 
@@ -10,7 +10,7 @@ Running dbx without parameters launches an interactive TUI
 go install github.com/lsxliron/dbx/cmd/dbx@latest
 ```
 
-dbx runs the clients you already have: `psql` for PostgreSQL, and `clickhouse-client` (or `clickhouse client`) for ClickHouse.
+dbx runs the clients you already have: `psql` for PostgreSQL, `clickhouse-client` (or `clickhouse client`) for ClickHouse, and `mongosh` for MongoDB.
 
 ## Quick start
 
@@ -48,6 +48,30 @@ username = "myVault://db/mydb1#username"
 password = "myVault://db/mydb1#password"
 params = { sslmode = "disable" }
 ```
+
+### MongoDB
+
+A MongoDB entry takes the connection string as `url`, instead of `hosts` and `params`:
+
+```toml
+[db.orders]
+family = "mongodb"
+url = "mongodb://db1:27017,db2:27017/orders?replicaSet=rs0&authSource=admin"
+username = "myVault://db/orders#username"
+password = "myVault://db/orders#password"
+
+[db.atlas]
+family = "mongodb"
+url = "mongodb+srv://cluster0.example.net/?retryWrites=true"
+database = "app"                  # when url names no database; left out: "test"
+username = "app"
+password = "myVault://db/atlas#password"
+```
+
+- `url` starts with `mongodb://` (one or more `host[:port]`, IPv6 in brackets) or `mongodb+srv://` (one host name, no port). Options go after `?`, as mongosh documents them.
+- `url` never holds a username or password: dbx rejects `mongodb://user:pass@host`, and options whose value is a secret (`tlsCertificateKeyFilePassword`, `sslPEMKeyPassword`, an `AWS_SESSION_TOKEN` in `authMechanismProperties`).
+- Set both `username` and `password`, or neither: mongosh can't ask for a password when dbx starts it.
+- Arguments after `--`, such as `dbx connect orders -- --quiet`, are mongosh options. dbx connects for you, so don't pass a connection string.
 
 dbx checks key names exactly, including case, and suggests the nearest valid key for a typo. A `params` name can't be empty or contain whitespace, `=` or NUL, so it can't add another setting to the connection. `dbx config check` lists every problem at once.
 
@@ -95,7 +119,7 @@ A `username` or `password` that contains `://` is a reference to a secret store:
 - `dbx info <alias>`: show an entry, its references and their stores. It doesn't contact a store.
 - `dbx config show`: print the config path and contents, with every non-reference `password` value shown as `[redacted]`. The contents are re-encoded, so comments and key order aren't kept. A file that doesn't parse shows only the error's line and column.
 - `dbx config check`: validate the config and list every error and warning.
-- `dbx config generate`: print a sample config to stdout: one PostgreSQL database (`local`, on `localhost:5432`), and every other setting commented out with an example value and a comment saying what it does. It reads no config file. Start a config with `dbx config generate > ~/.config/dbx/config.toml`.
+- `dbx config generate`: print a sample config to stdout: one PostgreSQL database (`local`, on `localhost:5432`), a MongoDB one commented out (`mongo`), and every other setting commented out with an example value and a comment saying what it does. It reads no config file. Start a config with `dbx config generate > ~/.config/dbx/config.toml`.
 
 Global flags: `--config <file>`, `--verbose` (debug messages).
 
@@ -110,6 +134,8 @@ Everything dbx prints, on stdout and stderr, is also appended to a log file: `[l
 
 - **ClickHouse client config:** `clickhouse-client` uses the `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD` dbx sets only when its own config has no `user`, `password` or `ssh_key_file`. A `connections_credentials` entry named after the host does the same. Such a config file wins, so you'd connect as someone else or fail to log in. dbx can't override it without putting the password in the command line, so before starting the client it prints a warning naming the file and the setting, for example `dbx: warning: /Users/you/.clickhouse-client/config.xml sets password; clickhouse-client uses it instead of the password dbx provides`. Remove the setting, or start the client yourself. dbx checks the file the client will load: `--config-file`/`-C` if you pass one after `--`, else the first of `./clickhouse-client.*`, `$XDG_CONFIG_HOME/clickhouse/config.*` (`~/.config/clickhouse/`), `~/.clickhouse-client/config.*` and `/etc/clickhouse-client/config.*`, plus the files in its `config.d/` and `conf.d/` folders.
 - **`~/.pgpass`:** `psql` uses `PGPASSWORD` when dbx sets it; for an entry without a `password`, `~/.pgpass` still applies.
+- **mongosh:** mongosh can't read a password from its environment, and its own ways to take one put it on the command line. So dbx runs `mongosh --nodb --norc --shell --eval '<script>'`. The script is the same for every entry and holds no values: it reads the URL, username and password from `DBX_MONGO_URL`, `DBX_MONGO_USER` and `DBX_MONGO_PASSWORD`, connects, and removes those variables, so programs you start from the shell don't get them. As with `PGPASSWORD`, the password stays in the process's initial environment, which only you and root can read.
+- **`~/.mongoshrc.js`:** mongosh skips it when started with `--eval`, so dbx's script loads it once connected: your prompt and helpers work as usual. An error in it is printed and the shell still starts. The file runs with your connection open and can change it, as it can in plain mongosh.
 
 ## Exit codes
 
@@ -136,7 +162,7 @@ These apply until dbx starts the client. After that, the exit code is the client
 
 - [mise](https://mise.jdx.dev): installs the Go toolchain and runs the project tasks.
 - Docker: runs a local Vault dev server.
-- Optional, for testing database connections: `psql` and `clickhouse-client`.
+- Optional, for testing database connections: `psql`, `clickhouse-client` and `mongosh`.
 - Optional, for testing the `pass` store: `pass` and GnuPG.
 
 ### 1. Install the toolchain

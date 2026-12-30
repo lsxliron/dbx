@@ -16,7 +16,8 @@ const redacted = "[redacted]"
 
 // Redact returns the config text with every value under a key named exactly
 // "password" replaced by "[redacted]", unless it is a string shaped like a
-// reference. It doesn't validate. Comments and key order are lost, because
+// reference, and the credentials in a URL under a key named "url" (such as
+// mongodb://user:pass@host) replaced by "[redacted]". It doesn't validate. Comments and key order are lost, because
 // the text is decoded and re-encoded.
 //
 // On a parse error it returns no output, only the error's line and column:
@@ -40,6 +41,10 @@ func Redact(raw []byte) (out []byte, line, col int, err error) {
 
 func redactTree(m map[string]any) {
 	for k, v := range m {
+		if s, ok := v.(string); ok && k == "url" {
+			m[k] = redactURL(s)
+			continue
+		}
 		if k == "password" {
 			if s, ok := v.(string); ok && ref.LooksLikeRef(s) {
 				continue
@@ -49,6 +54,22 @@ func redactTree(m map[string]any) {
 		}
 		redactValue(v)
 	}
+}
+
+// redactURL replaces the user information of scheme://user:pass@host...
+// with "[redacted]". It cuts at the last "@", so a password holding "/" or
+// "@" is hidden whole; an "@" later in the URL hides more than needed, never
+// less. A string with no "://" or no "@" is returned as it is.
+func redactURL(s string) string {
+	scheme, rest, ok := strings.Cut(s, "://")
+	if !ok || scheme == "" {
+		return s
+	}
+	at := strings.LastIndex(rest, "@")
+	if at < 0 {
+		return s
+	}
+	return scheme + "://" + redacted + rest[at:]
 }
 
 func redactValue(v any) {
@@ -69,7 +90,7 @@ func redactValue(v any) {
 // entryKeyOrder and storeKeyOrder are the orders EntryTOML and StoreTOML
 // write the usual keys in; any other key follows, sorted.
 var (
-	entryKeyOrder = []string{"family", "hosts", "database", "tags", "username", "password", "params"}
+	entryKeyOrder = []string{"family", "hosts", "url", "database", "tags", "username", "password", "params"}
 	storeKeyOrder = []string{"kind", "url", "mountPath", "kvVersion", "storeDir"}
 )
 

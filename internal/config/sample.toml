@@ -15,7 +15,7 @@
 # or run `dbx` to pick one.
 
 [db.local]
-# The database family: "postgres" or "clickhouse".
+# The database family: "postgres", "clickhouse" or "mongodb".
 family = "postgres"
 # The server, as "host", "host:port", "[ipv6]" or "[ipv6]:port". List more
 # than one and PostgreSQL tries them in order. Without a port: 5432.
@@ -33,6 +33,22 @@ username = "postgres"
 # Extra connection settings, by the client's own names (for psql, libpq's:
 # sslmode, connect_timeout, application_name, ...). Strings or integers.
 # params = { sslmode = "disable", connect_timeout = 5 }
+
+# A MongoDB database, opened with mongosh. It takes url instead of hosts
+# and params.
+# [db.mongo]
+# The database family.
+# family = "mongodb"
+# The connection string: "mongodb://host[:port][,host[:port]...]/[db][?options]",
+# or "mongodb+srv://host" for a DNS seed list, as Atlas gives. Never with a
+# username or password in it.
+# url = "mongodb://localhost:27017/?authSource=admin"
+# The database to open, unless url names one. Left out: "test".
+# database = "app"
+# The login name. A MongoDB entry has both username and password, or neither.
+# username = "app"
+# The password: a reference to a secret store.
+# password = "myVault://db/mongo#password"
 
 
 # ---- Secret stores --------------------------------------------------------

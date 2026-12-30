@@ -34,6 +34,37 @@ func TestRedact(t *testing.T) {
 	}
 }
 
+func TestRedactURL(t *testing.T) {
+	tests := map[string]string{
+		"mongodb://u:p@h/db":              "mongodb://[redacted]@h/db",
+		"mongodb://u@h":                   "mongodb://[redacted]@h",
+		"mongodb://u:pa/ss@h/db?x=1":      "mongodb://[redacted]@h/db?x=1",
+		"mongodb://u:p@ss@h1,h2/":         "mongodb://[redacted]@h1,h2/",
+		"mongodb+srv://u:p@c.example.net": "mongodb+srv://[redacted]@c.example.net",
+		"mongodb://h/db?appName=a@b":      "mongodb://[redacted]@b",
+		"mongodb://h:27017/db":            "mongodb://h:27017/db",
+		"http://localhost:8200":           "http://localhost:8200",
+		"not a url @ all":                 "not a url @ all",
+	}
+	for in, want := range tests {
+		if got := redactURL(in); got != want {
+			t.Errorf("redactURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+	out, _, _, err := Redact([]byte("[db.m]\nfamily = \"mongodb\"\nurl = \"mongodb://u:url-SECRET@h/\"\n" +
+		"[secretStore.v]\nkind = \"vault\"\nurl = \"http://localhost:8200\"\n"))
+	if err != nil || strings.Contains(string(out), "url-SECRET") || !strings.Contains(string(out), "http://localhost:8200") {
+		t.Errorf("Redact = %s, %v", out, err)
+	}
+	tables, err := ParseTables([]byte("[db.m]\nfamily = \"mongodb\"\nurl = \"mongodb://u:url-SECRET@h/\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, err := tables.Entry("m"); err != nil || strings.Contains(text, "url-SECRET") || !strings.Contains(text, "[redacted]@h/") {
+		t.Errorf("entry = %s, %v", text, err)
+	}
+}
+
 func TestRedactBroken(t *testing.T) {
 	out, line, col, err := Redact([]byte("[db.x]\npassword = \"hunter2\n"))
 	if err == nil || out != nil || line != 2 || col == 0 {
