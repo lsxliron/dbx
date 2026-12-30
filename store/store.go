@@ -36,10 +36,11 @@ type Instance interface {
 	Resolve(ctx context.Context, refs []Ref) (map[RefKey]secret.Value, error)
 }
 
-// SharedAddresser is implemented by instances that must all use one address
-// (Vault, which shares one token across stores).
-type SharedAddresser interface {
-	SharedAddress() string
+// ServerAddresser is implemented by instances that send one shared token to
+// their server (Vault). ServerAddress is the normalized address, so the
+// config check can warn when such stores use different servers.
+type ServerAddresser interface {
+	ServerAddress() string
 }
 
 // Ref is a parsed reference.

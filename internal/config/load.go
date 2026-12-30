@@ -205,8 +205,8 @@ func Parse(path string, data []byte, dc backend.DecodeContext) (*Config, error) 
 		}
 	}
 
-	// 6. One Vault address (one token is shared by every Vault store).
-	l.checkSharedAddress(storeNames, storeSrc)
+	// 6. Vault stores on different servers get one token: a warning.
+	l.checkVaultServers(storeNames, storeSrc)
 
 	// 7–8. Entries and their credentials.
 	for _, alias := range aliases {
@@ -372,28 +372,41 @@ func (l *loader) decodeRex(raw toml.Primitive) {
 	}
 }
 
-func (l *loader) checkSharedAddress(storeNames []string, storeSrc map[string]*source) {
-	firstName, firstAddr := "", ""
+// checkVaultServers warns, in config check only, when Vault stores use more
+// than one server. That is allowed, but dbx has one Vault token (VAULT_TOKEN,
+// or the one 'vault login' saved) and sends it to whichever store an entry
+// uses; having a token for the right server is up to the user. The warning
+// is given once, at the first store on a second server.
+func (l *loader) checkVaultServers(storeNames []string, storeSrc map[string]*source) {
+	var servers []string // "name: address", one per store
+	seen := map[string]bool{}
+	second := ""
 	for _, name := range storeNames {
 		in, ok := l.cfg.Stores[name]
 		if !ok {
 			continue
 		}
-		sa, ok := in.(store.SharedAddresser)
+		sa, ok := in.(store.ServerAddresser)
 		if !ok {
 			continue
 		}
-		if firstName == "" {
-			firstName, firstAddr = name, sa.SharedAddress()
-			continue
-		}
-		if sa.SharedAddress() != firstAddr {
-			l.at(storeSrc[name])
-			l.add(problem.Errorf("secretStore."+name,
-				"uses Vault address %s but secretStore.%s uses %s; dbx supports one Vault server, because one token is shared by every Vault store",
-				in.Location(), firstName, l.cfg.Stores[firstName].Location()))
+		servers = append(servers, name+": "+in.Location())
+		if addr := sa.ServerAddress(); !seen[addr] {
+			seen[addr] = true
+			if len(seen) == 2 {
+				second = name
+			}
 		}
 	}
+	if second == "" {
+		return
+	}
+	l.at(storeSrc[second])
+	p := problem.Warnf("secretStore."+second,
+		"Vault stores use %d servers (%s). dbx sends the same Vault token to each: VAULT_TOKEN, or the token from `vault login`. Make sure it is valid on the server of the store you connect through; a token saved by `vault login` is refused when VAULT_ADDR names another server",
+		len(seen), strings.Join(servers, ", "))
+	p.CheckOnly = true
+	l.add(p)
 }
 
 func (l *loader) decodeDB(alias string, raw toml.Primitive, b backend.Backend, storeNames []string) {

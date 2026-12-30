@@ -42,7 +42,7 @@ username = "postgres"
 # [secretStore.myVault]
 # The store type: "vault" or "pass".
 # kind = "vault"
-# Vault's address. Left out: $VAULT_ADDR. All Vault stores share one address.
+# Vault's address. Left out: $VAULT_ADDR. Stores may use different servers.
 # url = "http://localhost:8200"
 # The path the KV secrets engine is mounted at.
 # mountPath = "secret"
