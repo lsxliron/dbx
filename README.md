@@ -68,8 +68,8 @@ username = "app"
 password = "myVault://db/atlas#password"
 ```
 
-- `url` starts with `mongodb://` (one or more `host[:port]`, IPv6 in brackets) or `mongodb+srv://` (one host name, no port). Options go after `?`, as mongosh documents them.
-- `url` never holds a username or password: dbx rejects `mongodb://user:pass@host`, and options whose value is a secret (`tlsCertificateKeyFilePassword`, `sslPEMKeyPassword`, an `AWS_SESSION_TOKEN` in `authMechanismProperties`).
+- `url` starts with `mongodb://` (one or more `host[:port]`, IPv6 in brackets) or `mongodb+srv://` (one DNS host name, not an IP address, and no port). Options go after `?`, as mongosh documents them.
+- `url` never holds a username or password: dbx rejects `mongodb://user:pass@host`, and options whose value is a secret (`tlsCertificateKeyFilePassword`, `sslPEMKeyPassword`, `proxyPassword`, an `AWS_SESSION_TOKEN` in `authMechanismProperties`).
 - Set both `username` and `password`, or neither: mongosh can't ask for a password when dbx starts it.
 - Arguments after `--`, such as `dbx connect orders -- --quiet`, are mongosh options. dbx connects for you, so don't pass a connection string.
 

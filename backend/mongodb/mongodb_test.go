@@ -93,6 +93,10 @@ func TestDecodeProblems(t *testing.T) {
 		`url = "mongodb://h/?=x"`:                              "no name",
 		`url = "mongodb://h/?tlsCertificateKeyFilePassword=x"`: "holds a secret",
 		`url = "mongodb://h/?sslPEMKeyPassword=x"`:             "holds a secret",
+		`url = "mongodb://h/?proxyHost=p&proxyPassword=x"`:     "holds a secret",
+		`url = "mongodb+srv://127.0.0.1"`:                      "needs a DNS host name",
+		`url = "mongodb+srv://[::1]"`:                          "needs a DNS host name",
+		`url = "mongodb+srv://[fe80::1%25en0]"`:                "needs a DNS host name",
 		`url = "mongodb://h/?authMechanism=MONGODB-AWS&authMechanismProperties=AWS_SESSION_TOKEN:x"`: "holds a secret",
 		"url = \"mongodb://h/app\"\ndatabase = \"other\"":                                            "is also in url",
 		"url = \"mongodb://h\"\ndatabase = \"\"":                                                     "must not be empty",
@@ -109,6 +113,9 @@ func TestDecodeProblems(t *testing.T) {
 	// Options that only look like secrets are fine.
 	mustDecode(t, `url = "mongodb://h/?authMechanism=MONGODB-AWS&authMechanismProperties=AWS_CREDENTIAL_PROVIDER:x"`)
 	mustDecode(t, "url = \"mongodb://h\"\nusername = \"u\"\npassword = \"v://p#f\"")
+	// IP addresses are fine with mongodb://, and a numeric-looking name with SRV.
+	mustDecode(t, `url = "mongodb://127.0.0.1,[::1]:27018"`)
+	mustDecode(t, `url = "mongodb+srv://1.example.net"`)
 }
 
 // TestCredentialsOnlyInEnv checks the URL and credentials reach mongosh

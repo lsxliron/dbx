@@ -61,15 +61,17 @@ func redactTree(m map[string]any) {
 
 // redactURL replaces the user information of scheme://user:pass@host...
 // with "[redacted]", and the value of each option backend.SecretURLOption
-// names. It cuts at the last "@", so a password holding "/" or "@" is
-// hidden whole; an "@" later in the URL hides more than needed, never less.
-// A string with no "://" is returned as it is.
+// names. It cuts at the last "@", so a password holding "@" is hidden whole.
+// When that "@" comes after a "/" or "?", everything after the scheme is
+// hidden. A string with no "://" is returned as it is.
 func redactURL(s string) string {
 	scheme, rest, ok := strings.Cut(s, "://")
 	if !ok || scheme == "" {
 		return s
 	}
-if at := strings.LastIndex(rest, "@"); at >= 0 {
+	if at := strings.LastIndex(rest, "@"); at >= 0 {
+		// An "@" after the hosts end, in a password holding "/" or "?" or in
+		// an option, leaves no safe place to cut: hide everything.
 		if boundary := strings.IndexAny(rest, "/?"); boundary >= 0 && at >= boundary {
 			return scheme + "://" + redacted
 		}
