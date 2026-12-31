@@ -10,6 +10,7 @@
 package mongodb
 
 import (
+	"fmt"
 	"net/url"
 	"sort"
 	"strings"
@@ -122,24 +123,33 @@ func (e *Entry) parseURL(where, s string) []problem.Problem {
 		return errorf(`must start with "mongodb://" or "mongodb+srv://"`)
 	}
 	e.scheme = scheme
+	// Any "@" is taken as credentials, wherever it is: a password holding
+	// "/" or "?" would otherwise move it past the hosts. An "@" in an option
+	// is written %40. No message below quotes the URL, which could then
+	// hold part of a password.
+	if strings.Contains(rest, "@") {
+		return errorf("must not contain a username or password: set username, and password as a reference to a secret store (write an '@' in an option as %%40)")
+	}
 	end := strings.IndexAny(rest, "/?")
 	if end < 0 {
 		end = len(rest)
 	}
 	authority, tail := rest[:end], rest[end:]
-	if strings.Contains(authority, "@") {
-		return errorf("must not contain a username or password: set username, and password as a reference to a secret store")
-	}
 	if authority == "" {
 		return errorf("has no host")
 	}
-	for _, h := range strings.Split(authority, ",") {
+	hosts := strings.Split(authority, ",")
+	for i, h := range hosts {
+		which := "the host"
+		if len(hosts) > 1 {
+			which = fmt.Sprintf("host %d of %d", i+1, len(hosts))
+		}
 		if !strings.HasPrefix(h, "[") && strings.Count(h, ":") > 1 {
-			return errorf("host %q: an IPv6 address needs brackets, such as [::1]:27017", h)
+			return errorf("%s: an IPv6 address needs brackets, such as [::1]:27017", which)
 		}
 		hp, err := backend.ParseHostPort(h)
 		if err != nil {
-			return errorf("host %q: %v", h, err)
+			return errorf("%s: %v", which, err)
 		}
 		e.hosts = append(e.hosts, hp)
 	}
@@ -164,29 +174,15 @@ func (e *Entry) parseURL(where, s string) []problem.Problem {
 			if k == "" {
 				return errorf("has an option with no name after '?'")
 			}
-			if secretOption(k, opts[k]) {
-				return errorf("option %q holds a secret, and the config holds no secrets", k)
+			for _, v := range opts[k] {
+				if backend.SecretURLOption(k, v) {
+					return errorf("option %q holds a secret, and the config holds no secrets", k)
+				}
 			}
 		}
 		e.query = query
 	}
 	return nil
-}
-
-// secretOption reports a connection-string option whose value is a secret:
-// a key file's password, or AWS credentials for MONGODB-AWS.
-func secretOption(name string, values []string) bool {
-	switch strings.ToLower(name) {
-	case "tlscertificatekeyfilepassword", "sslpemkeypassword":
-		return true
-	case "authmechanismproperties":
-		for _, v := range values {
-			if strings.Contains(strings.ToUpper(v), "AWS_SESSION_TOKEN") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func sortedOptionNames(opts url.Values) []string {
