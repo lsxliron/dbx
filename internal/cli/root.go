@@ -22,6 +22,7 @@ import (
 	"github.com/lsxliron/dbx/internal/launch"
 	"github.com/lsxliron/dbx/internal/logging"
 	"github.com/lsxliron/dbx/internal/picker"
+	"github.com/lsxliron/dbx/internal/problem"
 	"github.com/lsxliron/dbx/internal/rex"
 	"github.com/lsxliron/dbx/internal/version"
 )
@@ -124,7 +125,15 @@ func (a *app) printError(err error) {
 	w := a.log.Stderr()
 	var probs *config.ProblemsError
 	if errors.As(err, &probs) {
-		for _, line := range config.FormatAll(probs.Path, probs.Problems) {
+		// Check-only warnings are for config check, which prints its own
+		// problems and never gets here.
+		var shown []problem.Problem
+		for _, p := range probs.Problems {
+			if !p.CheckOnly {
+				shown = append(shown, p)
+			}
+		}
+		for _, line := range config.FormatAll(probs.Path, shown) {
 			fmt.Fprintln(w, "dbx: "+line)
 		}
 		return
