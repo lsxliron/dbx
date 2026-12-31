@@ -277,6 +277,20 @@ mountPath = "secret"
 			t.Errorf("%v repeats the warning: %q", args, h.stderr.String())
 		}
 	}
+
+	// With an error too, the config doesn't load: other commands print the
+	// error but not the warning, and config check prints both.
+	broken := text + "\n[db.bad]\nfamily = \"nosuch\"\n"
+	h = newHarness(t, broken)
+	h.expect(exitcode.Config, "list")
+	if out := h.stderr.String(); !strings.Contains(out, "db.bad.family") || strings.Contains(out, "servers") {
+		t.Errorf("list with an error = %q", out)
+	}
+	h = newHarness(t, broken)
+	h.expect(exitcode.Config, "config", "check")
+	if out := h.stdout.String() + h.stderr.String(); !strings.Contains(out, "db.bad.family") || !strings.Contains(out, "Vault stores use 2 servers") {
+		t.Errorf("config check with an error = %q", out)
+	}
 }
 
 // TestConfigShowUsesLogSettings is TestConfigCheckUsesLogSettings for
