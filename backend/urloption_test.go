@@ -10,6 +10,8 @@ func TestSecretURLOption(t *testing.T) {
 		{"tlsCertificateKeyFilePassword", "x", true},
 		{"TLSCERTIFICATEKEYFILEPASSWORD", "", true},
 		{"sslPEMKeyPassword", "x", true},
+		{"proxyPassword", "x", true},
+		{"proxyUsername", "x", false},
 		{"authMechanismProperties", "AWS_SESSION_TOKEN:x", true},
 		{"authMechanismProperties", "SERVICE_NAME:mongo,aws_session_token:x", true},
 		{"authMechanismProperties", "SERVICE_NAME:mongodb", false},

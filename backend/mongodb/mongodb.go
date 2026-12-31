@@ -11,6 +11,7 @@ package mongodb
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strings"
@@ -153,8 +154,15 @@ func (e *Entry) parseURL(where, s string) []problem.Problem {
 		}
 		e.hosts = append(e.hosts, hp)
 	}
-	if scheme == "mongodb+srv" && (len(e.hosts) != 1 || e.hosts[0].Port != 0) {
-		return errorf("a mongodb+srv:// URL takes one host name and no port")
+	if scheme == "mongodb+srv" {
+		if len(e.hosts) != 1 || e.hosts[0].Port != 0 {
+			return errorf("a mongodb+srv:// URL takes one host name and no port")
+		}
+		// mongosh looks up the _mongodb._tcp DNS record of the name, which
+		// an IP address doesn't have.
+		if _, err := netip.ParseAddr(e.hosts[0].Host); err == nil {
+			return errorf("a mongodb+srv:// URL needs a DNS host name, not an IP address; use mongodb:// for an address")
+		}
 	}
 
 	path, query, _ := strings.Cut(tail, "?")
