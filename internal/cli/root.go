@@ -150,8 +150,9 @@ func (a *app) rootCmd() *cobra.Command {
 		Short: "Connect to databases by alias, with credentials from a secret store",
 		Long: `dbx connects to a database by its alias. It reads the entry from its config
 file, fetches the username and password from Vault or pass, and replaces
-itself with the database client (psql or clickhouse-client), passing the
-credentials in the client's environment, never on the command line.
+itself with the database client (psql, clickhouse-client or mongosh),
+passing the credentials in the client's environment, never on the command
+line.
 
 Run dbx with no arguments to pick a connection interactively.`,
 		SilenceErrors: true,

@@ -44,7 +44,15 @@ func TestRedactURL(t *testing.T) {
 		"mongodb://h/db?appName=a@b":      "mongodb://[redacted]@b",
 		"mongodb://h:27017/db":            "mongodb://h:27017/db",
 		"http://localhost:8200":           "http://localhost:8200",
-		"not a url @ all":                 "not a url @ all",
+		"mongodb://h/?tlsCertificateKeyFilePassword=k-SECRET&tls=true":                              "mongodb://h/?tlsCertificateKeyFilePassword=[redacted]&tls=true",
+		"mongodb://h/?SSLPEMKEYPASSWORD=k-SECRET":                                                   "mongodb://h/?SSLPEMKEYPASSWORD=[redacted]",
+		"mongodb://h/?authMechanism=MONGODB-AWS&authMechanismProperties=AWS_SESSION_TOKEN:t-SECRET": "mongodb://h/?authMechanism=MONGODB-AWS&authMechanismProperties=[redacted]",
+		"mongodb://h/?authMechanismProperties=AWS%5FSESSION%5FTOKEN:t-SECRET":                       "mongodb://h/?authMechanismProperties=[redacted]",
+		"mongodb://h/?tls%43ertificateKeyFilePassword=k-SECRET":                                     "mongodb://h/?tls%43ertificateKeyFilePassword=[redacted]",
+		"mongodb://h/?x=%zz-SECRET":                                                                 "mongodb://h/?x=[redacted]",
+		"mongodb://u:p@h/?sslPEMKeyPassword=k-SECRET":                                               "mongodb://[redacted]@h/?sslPEMKeyPassword=[redacted]",
+		"mongodb://h/?authSource=admin&replicaSet=rs0":                                              "mongodb://h/?authSource=admin&replicaSet=rs0",
+		"not a url @ all": "not a url @ all",
 	}
 	for in, want := range tests {
 		if got := redactURL(in); got != want {

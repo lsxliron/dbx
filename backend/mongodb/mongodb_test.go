@@ -2,6 +2,7 @@ package mongodb
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -71,24 +72,27 @@ func TestURL(t *testing.T) {
 
 func TestDecodeProblems(t *testing.T) {
 	bad := map[string]string{
-		``:                              "is required",
-		`url = 5`:                       "must be a string",
-		`url = "localhost:27017"`:       `must start with "mongodb://"`,
-		`url = "postgres://h"`:          `must start with "mongodb://"`,
-		`url = "mongodb://"`:            "has no host",
-		`url = "mongodb:///db"`:         "has no host",
-		`url = "mongodb://u:p@h/"`:      "must not contain a username or password",
-		`url = "mongodb://u@h/"`:        "must not contain a username or password",
-		`url = "mongodb://h:99999"`:     "port must be",
-		`url = "mongodb://h,,i"`:        "empty host",
-		`url = "mongodb://::1"`:         "needs brackets",
-		`url = "mongodb+srv://a,b"`:     "one host name and no port",
-		`url = "mongodb+srv://a:27017"`: "one host name and no port",
-		`url = "mongodb://h/a/b"`:       "must be one name",
-		`url = "mongodb://h/?a=%zz"`:    "invalid options",
-		`url = "mongodb://h/?=x"`:       "no name",
-		`url = "mongodb://h/?tlsCertificateKeyFilePassword=x"`:                                       "holds a secret",
-		`url = "mongodb://h/?sslPEMKeyPassword=x"`:                                                   "holds a secret",
+		``:                                                     "is required",
+		`url = 5`:                                              "must be a string",
+		`url = "localhost:27017"`:                              `must start with "mongodb://"`,
+		`url = "postgres://h"`:                                 `must start with "mongodb://"`,
+		`url = "mongodb://"`:                                   "has no host",
+		`url = "mongodb:///db"`:                                "has no host",
+		`url = "mongodb://u:p@h/"`:                             "must not contain a username or password",
+		`url = "mongodb://u@h/"`:                               "must not contain a username or password",
+		`url = "mongodb://u:pa/ss@h/"`:                         "must not contain a username or password",
+		`url = "mongodb://u:pa?ss@h/"`:                         "must not contain a username or password",
+		`url = "mongodb://h/?appName=a@b"`:                     "must not contain a username or password",
+		`url = "mongodb://h:99999"`:                            "port must be",
+		`url = "mongodb://h,,i"`:                               "empty host",
+		`url = "mongodb://::1"`:                                "needs brackets",
+		`url = "mongodb+srv://a,b"`:                            "one host name and no port",
+		`url = "mongodb+srv://a:27017"`:                        "one host name and no port",
+		`url = "mongodb://h/a/b"`:                              "must be one name",
+		`url = "mongodb://h/?a=%zz"`:                           "invalid options",
+		`url = "mongodb://h/?=x"`:                              "no name",
+		`url = "mongodb://h/?tlsCertificateKeyFilePassword=x"`: "holds a secret",
+		`url = "mongodb://h/?sslPEMKeyPassword=x"`:             "holds a secret",
 		`url = "mongodb://h/?authMechanism=MONGODB-AWS&authMechanismProperties=AWS_SESSION_TOKEN:x"`: "holds a secret",
 		"url = \"mongodb://h/app\"\ndatabase = \"other\"":                                            "is also in url",
 		"url = \"mongodb://h\"\ndatabase = \"\"":                                                     "must not be empty",
@@ -159,6 +163,33 @@ func TestScript(t *testing.T) {
 		for _, s := range []string{EnvURL, EnvUser, EnvPassword} {
 			if !strings.HasPrefix(s, p) {
 				t.Errorf("%s isn't under the owned prefix %s", s, p)
+			}
+		}
+	}
+}
+
+// TestProblemsDontQuoteURL checks no problem repeats part of a URL that
+// may hold a password, whatever it looks like.
+func TestProblemsDontQuoteURL(t *testing.T) {
+	for _, u := range []string{
+		"mongodb://u:SECRET/x@h/",
+		"mongodb://u:SECRET?x@h/",
+		"mongodb://u:SECRET@h:1/",
+		"mongodb://SECRET:99999/",
+		"mongodb://h,SECRET:x/",
+		"mongodb://::SECRET/",
+		"mongodb://h/?a=%zzSECRET",
+		"mongodb://h/?tlsCertificateKeyFilePassword=SECRET",
+		"mongodb+srv://SECRET:1/",
+		"SECRET://h/",
+	} {
+		_, probs := decode(t, "url = "+strconv.Quote(u))
+		if len(probs) == 0 {
+			t.Errorf("%s: no problem", u)
+		}
+		for _, p := range probs {
+			if strings.Contains(p.Msg, "SECRET") || strings.Contains(p.Where, "SECRET") {
+				t.Errorf("%s: problem quotes the URL: %s: %s", u, p.Where, p.Msg)
 			}
 		}
 	}

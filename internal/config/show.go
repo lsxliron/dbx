@@ -3,11 +3,14 @@ package config
 import (
 	"bytes"
 	"errors"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/lsxliron/dbx/backend"
 
 	"github.com/lsxliron/dbx/internal/ref"
 )
@@ -57,19 +60,33 @@ func redactTree(m map[string]any) {
 }
 
 // redactURL replaces the user information of scheme://user:pass@host...
-// with "[redacted]". It cuts at the last "@", so a password holding "/" or
-// "@" is hidden whole; an "@" later in the URL hides more than needed, never
-// less. A string with no "://" or no "@" is returned as it is.
+// with "[redacted]", and the value of each option backend.SecretURLOption
+// names. It cuts at the last "@", so a password holding "/" or "@" is
+// hidden whole; an "@" later in the URL hides more than needed, never less.
+// A string with no "://" is returned as it is.
 func redactURL(s string) string {
 	scheme, rest, ok := strings.Cut(s, "://")
 	if !ok || scheme == "" {
 		return s
 	}
-	at := strings.LastIndex(rest, "@")
-	if at < 0 {
-		return s
+	if at := strings.LastIndex(rest, "@"); at >= 0 {
+		rest = redacted + rest[at:]
 	}
-	return scheme + "://" + redacted + rest[at:]
+	base, query, ok := strings.Cut(rest, "?")
+	if !ok {
+		return scheme + "://" + rest
+	}
+	opts := strings.Split(query, "&")
+	for i, o := range opts {
+		name, value, _ := strings.Cut(o, "=")
+		n, err1 := url.QueryUnescape(name)
+		v, err2 := url.QueryUnescape(value)
+		// An option that doesn't decode is hidden too: it can't be checked.
+		if err1 != nil || err2 != nil || backend.SecretURLOption(n, v) {
+			opts[i] = name + "=" + redacted
+		}
+	}
+	return scheme + "://" + base + "?" + strings.Join(opts, "&")
 }
 
 func redactValue(v any) {
