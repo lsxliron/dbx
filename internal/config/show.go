@@ -69,7 +69,10 @@ func redactURL(s string) string {
 	if !ok || scheme == "" {
 		return s
 	}
-	if at := strings.LastIndex(rest, "@"); at >= 0 {
+if at := strings.LastIndex(rest, "@"); at >= 0 {
+		if boundary := strings.IndexAny(rest, "/?"); boundary >= 0 && at >= boundary {
+			return scheme + "://" + redacted
+		}
 		rest = redacted + rest[at:]
 	}
 	base, query, ok := strings.Cut(rest, "?")
